@@ -60,6 +60,7 @@ height_error_scale = 10.0    # 地面高度误差先乘此值再平方扣分
 action_delta_weight = 0.002           # 惩罚相邻两步动作指令的变化
 leg_action_curvature_weight = 0.005   # 惩罚腿部动作指令的变化幅度忽大忽小或反复变向
 wheel_action_curvature_weight = 0.001 # 惩罚轮子动作指令的变化幅度忽大忽小或反复变向
+leg_action_overflow_weight = 0.0      # 惩罚腿部原始动作超出 ±0.35 rad 限幅区（防饱和死区与换向滞后）
 leg_acceleration_weight = 1e-7        # 腿部关节加速度平方惩罚的权重
 wheel_acceleration_weight = 2e-9      # 轮子角加速度平方惩罚的权重
 leg_velocity_weight = 1e-3            # 腿部关节速度平方惩罚的权重
@@ -194,6 +195,7 @@ leg_torque_limit = 12.0           # 单个主动腿关节的力矩上限，单�
 wheel_torque_limit = 5.0          # 单侧轮端伺服的力矩上限，单位为牛·米
 wheel_armature = 0.0              # 轮端电机转子经减速箱折算到轮轴的等效转动惯量 (kg·m²)，0 表示沿用默认 1e-4
 leg_target_delay_steps = [0, 0]   # 主动腿目标位置指令延迟范围，按 2 ms 物理步计，范围 0-19
+leg_target_lpf_tau_s = [0.0, 0.0] # 主动腿目标一阶低通带宽滞后时间常数范围 (秒，[0, 0.05])，模拟 15-25 Hz 电机/电流环衰减
 wheel_target_delay_steps = 0      # 轮速目标延迟，按 2 ms 物理步计，最大 9 步
 wheel_target_delay_steps_range = [] # 轮速目标按回合随机延迟范围 [min, max]（按 2 ms 步计，0-19）；留空时沿用 wheel_target_delay_steps
 imu_obs_delay_steps = [0, 0]      # 策略 IMU 观测（角速度与重力投影）延迟范围，按 2 ms 物理步计，范围 0-9
@@ -340,3 +342,10 @@ gamma = 0.99                  # 未来奖励的折扣系数，越接近 1 越看
 lam = 0.95                    # 优势估计的平滑系数，越大越多结合后续步的奖励
 desired_kl = 0.01             # 新旧策略差异的目标值，用 KL 散度衡量，供学习率自动调节使用
 max_grad_norm = 1.0           # 梯度范数上限，用于抑制过大的参数更新
+
+# 左右镜像对称性约束（RSL-RL 数据增强 + 镜像损失，消除左右偏置和单向旋转高频抖动）。
+[ppo.algorithm.symmetry]
+enabled = false
+use_data_augmentation = true
+use_mirror_loss = true
+mirror_loss_coeff = 1.0

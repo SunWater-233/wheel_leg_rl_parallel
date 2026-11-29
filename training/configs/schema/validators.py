@@ -320,6 +320,13 @@ def validate_ppo(ppo):
     for name in ("num_learning_epochs", "num_mini_batches"):
         if ppo["algorithm"][name] <= 0:
             raise ValueError(f"ppo.algorithm.{name} must be positive")
+    symmetry = ppo["algorithm"]["symmetry"]
+    if symmetry["enabled"]:
+        if not (symmetry["use_data_augmentation"] or symmetry["use_mirror_loss"]):
+            raise ValueError("ppo.algorithm.symmetry requires use_data_augmentation or use_mirror_loss when enabled")
+        coeff = symmetry["mirror_loss_coeff"]
+        if not isfinite(coeff) or coeff < 0.0:
+            raise ValueError("ppo.algorithm.symmetry.mirror_loss_coeff must be finite and nonnegative")
     for name in ("actor_hidden_dims", "critic_hidden_dims"):
         dims = ppo["policy"][name]
         if not dims or any(type(dim) is not int or dim <= 0 for dim in dims):
@@ -409,6 +416,9 @@ def validate_settings(settings):
                 )
         elif delay_name != "wheel_target_delay_steps_range":
             raise ValueError(f"task.locomotion.{delay_name} must be two ascending integers in [0, {max_delay}]")
+    lpf_low, lpf_high = validate_range(locomotion, "leg_target_lpf_tau_s")
+    if lpf_low < 0.0 or lpf_high > 0.05:
+        raise ValueError("task.locomotion.leg_target_lpf_tau_s must fit within [0.0, 0.05] s")
     for name in ("height_range", "command_seconds", "slope_degrees", "obstacle_height"):
         validate_range(locomotion, name)
     low, high = locomotion["height_range"]

@@ -96,6 +96,14 @@ def runner_config(ppo, *, actor_true_forward_speed=False, actor_history_steps=1)
         config["obs_groups"]["policy"].append("policy_history")
     config["policy"]["class_name"] = "ActorCritic"
     config["algorithm"]["class_name"] = "PPO"
+    symmetry = config["algorithm"].pop("symmetry", None)
+    if symmetry and symmetry.get("enabled", False):
+        config["algorithm"]["symmetry_cfg"] = {
+            "use_data_augmentation": bool(symmetry["use_data_augmentation"]),
+            "use_mirror_loss": bool(symmetry["use_mirror_loss"]),
+            "mirror_loss_coeff": float(symmetry["mirror_loss_coeff"]),
+            "data_augmentation_func": "rl.symmetry:mirror_locomotion_data",
+        }
     return config
 
 

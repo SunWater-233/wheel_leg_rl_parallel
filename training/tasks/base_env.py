@@ -22,6 +22,7 @@ class FlatEnv(VecEnv):
     leg_target_delay_steps = 0
     wheel_target_delay_steps = 0
     leg_target_delay_range = None
+    leg_target_lpf_tau_range = None
     wheel_target_delay_range = None
     imu_obs_delay_range = None
     leg_signs = (1.0, 1.0, 1.0, 1.0)
@@ -81,6 +82,8 @@ class FlatEnv(VecEnv):
         self.last_actions = torch.zeros((num_envs, self.num_actions), device=self.device)
         self.prev2_actions = torch.zeros_like(self.last_actions)
         self.leg_delay_steps = None
+        self.leg_lpf_alpha = None
+        self._filtered_leg_actions = None
         self.wheel_delay_steps = None
         self.imu_obs_delay_steps = None
         self._action_update_substeps = ()
@@ -164,6 +167,10 @@ class FlatEnv(VecEnv):
                     elif self.decimation <= d < 2 * self.decimation:
                         substeps.add(d - self.decimation)
             self._action_update_substeps = frozenset(substeps)
+        if self.leg_target_lpf_tau_range is not None and self.leg_target_lpf_tau_range[1] > 0.0:
+            self._leg_lpf_tau_bounds = self.leg_target_lpf_tau_range
+            self.leg_lpf_alpha = torch.ones((self.num_envs, 1), device=self.device)
+            self._filtered_leg_actions = torch.zeros((self.num_envs, 4), device=self.device)
         if self.imu_obs_delay_range is not None and self.imu_obs_delay_range[1] > 0:
             self._imu_delay_bounds = self.imu_obs_delay_range
             buf_len = self._imu_delay_bounds[1] + 1
@@ -188,6 +195,14 @@ class FlatEnv(VecEnv):
                 self.wheel_delay_steps[ids, 0] = torch.randint(w_lo, w_hi + 1, (ids.numel(),), device=self.device)
             else:
                 self.wheel_delay_steps[ids, 0] = (w_lo + w_hi) // 2
+        if self.leg_lpf_alpha is not None:
+            t_lo, t_hi = self._leg_lpf_tau_bounds
+            if randomize and t_hi > t_lo:
+                tau_s = self.commands.new_empty((ids.numel(), 1)).uniform_(t_lo, t_hi)
+            else:
+                tau_s = self.commands.new_full((ids.numel(), 1), 0.5 * (t_lo + t_hi))
+            self.leg_lpf_alpha[ids] = self.physics_dt / (tau_s + self.physics_dt)
+            self._filtered_leg_actions[ids] = 0.0
         if self.imu_obs_delay_steps is not None:
             i_lo, i_hi = self._imu_delay_bounds
             if randomize and i_hi > i_lo:
@@ -286,6 +301,12 @@ class FlatEnv(VecEnv):
         )
         return torch.cat((leg_act, wheel_act), dim=1)
 
+    def _filter_leg_actions(self, delayed_actions):
+        if self.leg_lpf_alpha is None:
+            return delayed_actions
+        self._filtered_leg_actions.add_(self.leg_lpf_alpha * (delayed_actions[:, :4] - self._filtered_leg_actions))
+        return torch.cat((self._filtered_leg_actions, delayed_actions[:, 4:]), dim=1)
+
     def _episode_timeout(self):
         return self.episode_length_buf >= self.max_episode_length
 
@@ -295,8 +316,24 @@ class FlatEnv(VecEnv):
         actions = actions.clamp(-10.0, 10.0)
         if self.leg_delay_steps is not None:
             for substep in range(self.decimation):
-                if substep in self._action_update_substeps:
+                if self.leg_lpf_alpha is not None:
+                    self._apply_controls(self._filter_leg_actions(self._select_delayed_actions(actions, substep)))
+                elif substep in self._action_update_substeps:
                     self._apply_controls(self._select_delayed_actions(actions, substep))
+                self._apply_springs()
+                self._apply_external_wrench()
+                self.scene.step(update_visualizer=self.step_visualizer)
+                if self._imu_ang_buf is not None and substep >= self._imu_capture_start:
+                    slot = self.decimation - 1 - substep
+                    quat = self.robot.get_quat().contiguous()
+                    self._imu_ang_buf[:, slot] = inv_transform_by_quat(self.robot.get_ang(), quat)
+                    self._imu_grav_buf[:, slot] = inv_transform_by_quat(self.world_gravity, quat)
+            actions = self._effective_recorded_actions(actions)
+        elif self.leg_lpf_alpha is not None:
+            delay = self.wheel_target_delay_steps
+            for substep in range(self.decimation):
+                wheel_act = self.last_actions[:, 4:] if substep < delay else actions[:, 4:]
+                self._apply_controls(self._filter_leg_actions(torch.cat((actions[:, :4], wheel_act), dim=1)))
                 self._apply_springs()
                 self._apply_external_wrench()
                 self.scene.step(update_visualizer=self.step_visualizer)

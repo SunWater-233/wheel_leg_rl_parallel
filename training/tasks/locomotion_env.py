@@ -140,6 +140,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.wheel_target_delay_steps = settings["wheel_target_delay_steps"]
         leg_delay_range = settings["leg_target_delay_steps"]
         self.leg_target_delay_range = tuple(leg_delay_range) if any(leg_delay_range) else None
+        leg_lpf_range = settings["leg_target_lpf_tau_s"]
+        self.leg_target_lpf_tau_range = tuple(float(v) for v in leg_lpf_range) if any(leg_lpf_range) else None
         wheel_delay_range = settings["wheel_target_delay_steps_range"]
         self.wheel_target_delay_range = tuple(wheel_delay_range) if wheel_delay_range else None
         imu_delay_range = settings["imu_obs_delay_steps"]

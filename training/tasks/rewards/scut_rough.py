@@ -114,7 +114,7 @@ class ScutRoughReward:
 
         wheel_separation = (wheels[:, 0] - wheels[:, 1]).contiguous()
         wheel_gap = inv_transform_by_quat(wheel_separation, quat)[:, 0].abs()
-        return (
+        cost = (
             cfg["action_delta_weight"] * action_delta.square().sum(dim=1)
             + cfg["leg_action_curvature_weight"] * curvature[:, :4].sum(dim=1)
             + cfg["wheel_action_curvature_weight"] * curvature[:, 4:].sum(dim=1)
@@ -125,6 +125,12 @@ class ScutRoughReward:
             + cfg["wheel_gap_threshold_weight"] * (wheel_gap > cfg["wheel_gap_threshold"]).float()
             + (cfg["wheel_gap_scale"] * wheel_gap).square()
         )
+        overflow_weight = cfg["leg_action_overflow_weight"]
+        if overflow_weight > 0.0:
+            leg_limit = 0.35 / env.leg_action_scale
+            overflow = (actions[:, :4].abs() - leg_limit).clamp_min(0.0).square().sum(dim=1)
+            cost = cost + overflow_weight * overflow
+        return cost
 
     def measure_clearance(self, fallback):
         env = self.env

@@ -85,7 +85,7 @@ colab_exec_py() {
   local tmp_py
   tmp_py="$(mktemp /tmp/colab_exec_XXXXXX.py)"
   cat > "$tmp_py"
-  "$COLAB" exec -s "$SESSION" --timeout "$timeout" -f "$tmp_py"
+  timeout --kill-after=10 "$((timeout + 30))" "$COLAB" exec -s "$SESSION" --timeout "$timeout" -f "$tmp_py"
   local rc=$?
   rm -f "$tmp_py"
   return $rc
@@ -106,9 +106,9 @@ pack_and_upload_overlay() {
   # 收集本地 training/ 和 deploy/host/export_policy.py 中所有未提交修改及新增代码/配置
   (
     cd "$REPO_ROOT"
-    git status --porcelain -- training deploy/host/export_policy.py \
+    git -c safe.directory="$REPO_ROOT" status --porcelain -- training deploy/host/export_policy.py \
       | awk '{print $NF}' \
-      | grep -Ev '(\.venv/|__pycache__/|outputs/|\.cache/|\.log$)' || true
+      | { grep -Ev '(\.venv/|__pycache__/|outputs/|\.cache/|\.log$)' || true; }
   ) > "$list_file"
 
   if [[ -s "$list_file" ]]; then
@@ -211,8 +211,18 @@ for _ in range(30):
         break
     time.sleep(3)
 
-if run("uv sync", cwd=train_dir, check=False) != 0:
-    run("uv sync --default-index https://pypi.org/simple/", cwd=train_dir, check=True)
+import pathlib
+pyproj = pathlib.Path(train_dir) / "pyproject.toml"
+txt = pyproj.read_text(encoding="utf-8")
+if "mirror.sjtu.edu.cn" in txt or "pypi.tuna.tsinghua.edu.cn" in txt:
+    print("=== 切换 Colab 远端 pyproject.toml 为官方 PyPI + PyTorch 源 ===", flush=True)
+    txt = txt.replace("https://mirror.sjtu.edu.cn/pytorch-wheels/cu134/", "https://download.pytorch.org/whl/cu134/")
+    txt = txt.replace("https://pypi.tuna.tsinghua.edu.cn/simple/", "https://pypi.org/simple/")
+    pyproj.write_text(txt, encoding="utf-8")
+    lockf = pathlib.Path(train_dir) / "uv.lock"
+    if lockf.exists():
+        lockf.unlink()
+run("uv sync", cwd=train_dir, check=True)
 
 run(
     ".venv/bin/python -c 'import torch, genesis, rsl_rl, mujoco; "
@@ -222,7 +232,7 @@ run(
 )
 if "$SKIP_TESTS" != "1":
     run(
-        ".venv/bin/python -m unittest tests/test_sim2real_delay.py tests/test_scut_agility.py tests/test_actor_history.py -v",
+        ".venv/bin/python -m unittest tests/test_sim2real_delay.py tests/test_sim2real_stage3.py tests/test_scut_agility.py tests/test_actor_history.py -v",
         cwd=train_dir,
     )
 EOF

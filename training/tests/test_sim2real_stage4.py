@@ -1,0 +1,99 @@
+import unittest
+
+import torch
+
+from configs.experiment import TRAINING_DIR, load_config
+from tasks.commands.special_mode import SpecialModeUniformVelocityCommand
+from tasks.rewards.scut_rough import BrakingPitchCost, FlatStartStopCost
+
+
+class Sim2RealStage4Test(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_start_stop.toml")
+
+    def test_short_push_starts_and_ends_at_rest_without_leaking_across_reset(self):
+        settings = self.cfg["task"]["locomotion"]["special_mode_commands"]
+        settings["start_stop"]["flat_episode_fraction"] = 1.0
+        sampler = SpecialModeUniformVelocityCommand(
+            settings, num_envs=2, device="cpu",
+            default_forward_range=(-2.5, 2.5), default_yaw_range=(-10.0, 10.0),
+        )
+        ids = torch.tensor([1])
+        sampler.select_start_stop(ids)
+        rest, dwell = sampler.sample(ids)
+        torch.testing.assert_close(rest, torch.zeros_like(rest))
+        self.assertTrue(1.50 <= dwell.item() <= 2.50)
+        drive, dwell = sampler.sample(ids)
+        self.assertTrue(1.0 <= abs(drive[0, 0].item()) <= 2.5)
+        self.assertEqual(drive[0, 1].item(), 0.0)
+        self.assertTrue(0.55 <= dwell.item() <= 1.40)
+        torch.testing.assert_close(sampler.sample(ids)[0], rest)
+        sampler.reset(ids)
+        self.assertFalse(sampler.start_stop_env.any())
+        sampler.select_start_stop(ids)
+        torch.testing.assert_close(sampler.sample(ids)[0], rest)
+
+    def test_reward_tracks_both_directions_and_preserves_parking_anchor_through_contact_loss(self):
+        settings = self.cfg["task"]["scut_rough_reward"]["flat_start_stop"]
+        cost = FlatStartStopCost(torch.zeros((2, 3)), settings, 0.02)
+        active = torch.ones(2, dtype=torch.bool)
+        inactive = ~active
+        zero = torch.zeros(2)
+        origin = torch.zeros((2, 2))
+        goals = torch.tensor([1.0, -1.0])
+        against = torch.tensor([[-0.06, 0.0], [0.06, 0.0]])
+        cost(origin, zero, goals, zero, zero, inactive, active, active)
+        launch = cost(against, zero, goals, zero, zero, inactive, active, active)
+        self.assertGreater(settings["launch_reverse_weight"], 0.0)
+        torch.testing.assert_close(launch, torch.full((2,), settings["launch_reverse_weight"]))
+
+        cost(against, zero, zero, zero, zero, active, inactive, active)
+        during_lift = cost(origin, zero, zero, zero, zero, active, inactive, inactive)
+        torch.testing.assert_close(during_lift, zero)
+        after_landing = cost(origin, zero, zero, zero, zero, active, inactive, active)
+        self.assertTrue((after_landing > 0).all())
+        cost.reset(torch.arange(2))
+        torch.testing.assert_close(cost(origin, zero, zero, zero, zero, active, inactive, active), zero)
+
+    def test_stepdown_brake_config_and_recontact_trigger(self):
+        cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_stepdown_brake.toml")
+        braking = cfg["task"]["scut_rough_reward"]["braking"]
+        self.assertTrue(braking["enabled"])
+        self.assertTrue(braking["preserve_across_airborne"])
+        self.assertTrue(braking["terrain_surfaces"])
+        self.assertTrue(braking["recontact_trigger"])
+        self.assertAlmostEqual(braking["recovery_seconds"], 1.50, places=5)
+        self.assertEqual(cfg["task"]["locomotion"]["terrain_commands"]["stop_duration_range"], [1.4, 2.4])
+
+        cost = BrakingPitchCost(torch.zeros((2, 3)), braking, dt=0.02)
+        zero = torch.zeros(2)
+        # Env 0: zero-command already active while unloaded off a stair, then lands with +1.5 m/s momentum.
+        # Env 1: cruising at +1.0 m/s, drops off stair and releases stick mid-air, then lands at +1.4 m/s.
+        cost(
+            torch.tensor([0.0, 1.0]), torch.tensor([0.0, 1.0]), torch.tensor([0.0, 1.0]),
+            zero, zero, eligible=torch.tensor([True, True]), suspended=torch.tensor([False, False]),
+        )
+        # Unloaded / mid-air step with goal=0 on both envs.
+        c_air = cost(
+            zero, zero, torch.tensor([1.5, 1.4]),
+            zero, zero, eligible=torch.tensor([False, False]), suspended=torch.tensor([True, True]),
+        )
+        torch.testing.assert_close(c_air, zero)
+        self.assertTrue(cost.was_unloaded.all().item())
+        # Touchdown with residual forward speed: both should brake along +1 with physical 4 m/s^2 envelope.
+        cost(
+            zero, zero, torch.tensor([1.5, 1.4]),
+            zero, zero, eligible=torch.tensor([True, True]), suspended=torch.tensor([False, False]),
+        )
+        self.assertEqual(cost.direction[0].item(), 1.0)
+        self.assertEqual(cost.direction[1].item(), 1.0)
+        self.assertAlmostEqual(cost.reference_forward[0].item(), 1.42, places=5)
+        self.assertAlmostEqual(cost.reference_forward[1].item(), 1.32, places=5)
+        # Surging forward across several ticks should exceed the 0.05 m tolerance and incur positive cost.
+        for _ in range(4):
+            surge_cost = cost(
+                zero, zero, torch.tensor([2.5, 2.5]),
+                zero, zero, eligible=torch.tensor([True, True]), suspended=torch.tensor([False, False]),
+            )
+        self.assertTrue((cost.distance_error > braking["distance_tolerance"]).all().item())
+        self.assertTrue((surge_cost > 0.0).all().item())

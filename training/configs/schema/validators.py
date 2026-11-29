@@ -69,6 +69,8 @@ def validate_scut_reward(reward):
             "flat_roll_error_scale", "flat_roll_rate_scale",
         },
         "braking": {"pitch_rate_scale", "recovery_pitch_scale", "recovery_speed_scale", "distance_scale"},
+        "flat_start_stop": {"launch_reverse_scale", "launch_window_seconds", "park_position_scale",
+                            "park_pitch_rate_scale", "park_entry_speed"},
         "airborne": {"wheel_torque_scale", "wheel_speed_scale", "centering_width"},
     }
     for section, settings in reward.items():
@@ -93,6 +95,10 @@ def validate_scut_reward(reward):
         raise ValueError("Braking start_speed must exceed zero_speed")
     if braking["preserve_across_airborne"] and not braking["enabled"]:
         raise ValueError("Preserving braking state requires enabled braking cost")
+    if braking["terrain_surfaces"] and not braking["enabled"]:
+        raise ValueError("Terrain-surface braking requires enabled braking cost")
+    if braking["recontact_trigger"] and not braking["enabled"]:
+        raise ValueError("Recontact braking trigger requires enabled braking cost")
 
 
 def _validate_terrain_settings(task, locomotion):
@@ -162,7 +168,7 @@ def _validate_terrain_settings(task, locomotion):
         raise ValueError("Invalid conventional terrain dimensions or seed")
 
 
-def _validate_command_and_event_settings(locomotion):
+def _validate_command_and_event_settings(task, locomotion):
     terrain_cmds = locomotion["terrain_commands"]
     if terrain_cmds["enabled"]:
         if not (locomotion["enabled"] and locomotion["terrain_traversal"]):
@@ -186,6 +192,8 @@ def _validate_command_and_event_settings(locomotion):
             raise ValueError(f"terrain_commands.spin_yaw_range must fit [0, {YAW_REFERENCE:g}]")
         if validate_range(terrain_cmds, "resampling_time_range")[0] <= 0.0:
             raise ValueError("terrain_commands.resampling_time_range must be positive")
+        if validate_range(terrain_cmds, "stop_duration_range")[0] <= 0.0:
+            raise ValueError("terrain_commands.stop_duration_range must be positive")
         if not isfinite(terrain_cmds["engage_x"]) or terrain_cmds["engage_x"] <= 0.0:
             raise ValueError("terrain_commands.engage_x must be positive")
 
@@ -224,6 +232,22 @@ def _validate_command_and_event_settings(locomotion):
             raise ValueError("events.air_drop_height_range must be within [0, 0.45] m")
 
     special = locomotion["special_mode_commands"]
+    start_stop = special["start_stop"]
+    fraction = start_stop["flat_episode_fraction"]
+    if not 0.0 <= fraction <= 1.0 or (fraction and not special["enabled"]):
+        raise ValueError("start_stop.flat_episode_fraction must be in [0, 1] and requires special_mode_commands")
+    if fraction:
+        speed_low, speed_high = validate_range(start_stop, "speed_range")
+        forward_low, forward_high = task["forward_command"]
+        if not 0.0 < speed_low <= speed_high <= min(-forward_low, forward_high):
+            raise ValueError("start_stop.speed_range requires both forward and reverse command capacity")
+        for name in ("drive_seconds", "stop_seconds"):
+            low, high = validate_range(start_stop, name)
+            if not 0.0 < low <= high < task["episode_seconds"]:
+                raise ValueError(f"start_stop.{name} must be positive and shorter than an episode")
+        acceleration = start_stop["acceleration"]
+        if not isfinite(acceleration) or acceleration <= 0.0:
+            raise ValueError("start_stop.acceleration must be finite and positive")
     if special["enabled"]:
         if not locomotion["enabled"]:
             raise ValueError("special_mode_commands requires enabled locomotion")
@@ -502,6 +526,6 @@ def validate_settings(settings):
     if not isfinite(direct_prob) or not 0.0 <= direct_prob <= 1.0:
         raise ValueError("direct_velocity_probability must be in [0, 1]")
 
-    _validate_command_and_event_settings(locomotion)
+    _validate_command_and_event_settings(task, locomotion)
     _validate_domain_randomization(task, locomotion)
     validate_ppo(settings["ppo"])

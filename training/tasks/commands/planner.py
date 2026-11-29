@@ -133,6 +133,10 @@ def sample_height_goals(env, ids):
         height = torch.where(launch, env.goals[ids, 2], height)
     if env.stationary_episode_fraction:
         height = torch.where(env.stationary_episode[ids], env.goals[ids, 2], height)
+    sampler = getattr(env, "special_command_sampler", None)
+    if sampler is not None and sampler.start_stop_fraction:
+        nominal = min(max(env.height_nominal, env.height_low), env.height_high)
+        height = torch.where(sampler.start_stop_env[ids], nominal, height)
     if env.low_rough_slope is not None:
         height = torch.where(env.low_rough_slope[ids], height.clamp_max(env.height_nominal), height)
     env.goals[ids, 2] = height

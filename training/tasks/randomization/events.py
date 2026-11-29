@@ -86,6 +86,8 @@ def apply_reset_events(env, ids, qpos):
     on_flat = (env.surface[ids] == 0) if env.lanes is not None else torch.ones_like(can_perturb)
     if ev["air_drop_flat_fraction"] > 0.0:
         air_mask = on_flat & can_perturb & (torch.rand(ids.numel(), device=env.device) < ev["air_drop_flat_fraction"])
+        if env.stationary_episode_fraction and env.stationary_use_nominal_height:
+            air_mask &= ~env.stationary_episode[ids]
         air_drop_rows = air_mask.nonzero(as_tuple=True)[0]
         if air_drop_rows.numel():
             dlow, dhigh = ev["air_drop_height_range"]

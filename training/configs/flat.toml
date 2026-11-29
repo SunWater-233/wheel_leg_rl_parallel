@@ -88,6 +88,8 @@ airborne_fall_extra_weight = 1000.0           # 腾空阶段被判定倒地时�
 [task.scut_rough_reward.braking]
 enabled = false
 preserve_across_airborne = false
+terrain_surfaces = false    # 是否在非平地障碍赛道（台阶/坡道/凸条等）上也启用制动惩罚
+recontact_trigger = false   # 零速指令下经历腾空或轮子卸载后再接地时，按实际速度包络触发/刷新制动窗口
 start_speed = 0.15          # 开始制动所需的最小参考速度，m/s
 zero_speed = 0.04           # 判定停止指令和零速参考的阈值，m/s
 recovery_seconds = 0.75     # 参考到零后的回正窗口，s
@@ -100,6 +102,17 @@ recovery_speed_weight = 0.0
 distance_tolerance = 0.05   # 实际制动距离相对参考允许多走的距离，m
 distance_scale = 0.15       # 超出容差的距离归一化尺度，m
 distance_weight = 0.60
+
+[task.scut_rough_reward.flat_start_stop]
+launch_reverse_weight = 0.0
+launch_reverse_tolerance = 0.02     # m
+launch_reverse_scale = 0.04         # m
+launch_window_seconds = 0.40
+park_position_weight = 0.0
+park_position_scale = 0.05          # m
+park_pitch_rate_weight = 0.0
+park_pitch_rate_scale = 0.10       # rad/s
+park_entry_speed = 0.10            # m/s
 
 [task.scut_rough_reward.airborne]
 body_clearance_scan_radius = 0.01            # 取车身下方九个点估算地面高度，采样网格的半宽，单位为米
@@ -214,6 +227,7 @@ launch_maneuvers = false          # 是否加入固定腿高、反复起步和�
 height_maneuvers = false          # 是否加入静止或匀速直行时改变腿高的动作
 height_maneuver_sequence = []      # 平地升降回合的循环目标序列 (m)，留空时交替使用腿高范围两端
 stationary_episode_fraction = 0.0 # 平地回合中保持腿高且速度指令为零的比例
+stationary_use_nominal_height = false
 launch_press_seconds = []         # 模拟按住前进或后退键的总时长档位，包含加速时间，单位为秒
 launch_stop_seconds = []          # 刹停后保持零速指令的时长档位，单位为秒
 # 权重顺序为随机指令、直线启停或换向、原地旋转、蛇形、弯中刹车、反复起停、升降。
@@ -275,6 +289,13 @@ normal_forward_range = []           # 普通环境的纵向速度采样区间，
 normal_yaw_range = []               # 普通环境的转向角速度采样区间，留空时复用 task.yaw_command
 modes = []                          # 特殊模式数组表：每项含 name, rel_envs, iteration_start, iteration_end, lin_vel_x, ang_vel_z
 
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.0         # 非驻车平地回合中，连续练习双向短推和松杆的比例
+speed_range = [1.0, 2.5]           # m/s
+drive_seconds = [0.55, 1.40]
+stop_seconds = [1.50, 2.50]
+acceleration = 8.0                 # m/s², applied to both ramps
+
 # 华南虎风格分地形指令采样（TerrainCommandManager）：允许在坡道/粗糙路/凸条/台阶上覆盖全速、转向、刹停与旋转。
 [task.locomotion.terrain_commands]
 enabled = false
@@ -284,6 +305,7 @@ fast_yaw_max = 2.2                  # 快速障碍赛道的转向角速度上限
 hard_yaw_max = 1.0                  # 高难障碍赛道的转向角速度上限 (rad/s)
 zero_yaw_probability = 0.55         # 障碍内保持零转向指令并开启航向锁定的比例
 stop_probability = 0.16             # 障碍区内中途刹停到零速并保持的比例
+stop_duration_range = [0.85, 1.60]  # 障碍区内中途刹停保持零速的时长范围 (s)
 spin_probability = 0.08             # 坡道/粗糙路障碍区内进入原地旋转的比例
 spin_yaw_range = [3.0, 6.5]         # 地形原地旋转的角速度绝对值范围 (rad/s)
 resampling_time_range = [1.3, 2.8]  # 障碍区指令重采样周期范围 (s)

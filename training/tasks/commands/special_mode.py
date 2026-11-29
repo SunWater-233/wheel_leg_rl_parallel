@@ -78,6 +78,10 @@ class SpecialModeUniformVelocityCommand:
 
         self.is_standing_env = torch.zeros(num_envs, dtype=torch.bool, device=device)
         self.special_mode_id = torch.full((num_envs,), -1, dtype=torch.long, device=device)
+        self.start_stop = settings.get("start_stop", {})
+        self.start_stop_fraction = self.start_stop.get("flat_episode_fraction", 0.0)
+        self.start_stop_env = torch.zeros_like(self.is_standing_env)
+        self.start_stop_at_rest = torch.zeros_like(self.is_standing_env)
         self.training_iteration = 0
         self._mode_enabled = [False] * len(self.modes)
         self.set_training_iteration(0, log=False)
@@ -87,6 +91,13 @@ class SpecialModeUniformVelocityCommand:
             return
         self.is_standing_env[ids] = False
         self.special_mode_id[ids] = -1
+        self.start_stop_env[ids] = False
+        self.start_stop_at_rest[ids] = False
+
+    def select_start_stop(self, ids):
+        selected = ids[torch.rand(ids.numel(), device=self.device) < self.start_stop_fraction]
+        self.start_stop_env[selected] = True
+        return selected
 
     def set_training_iteration(self, iteration, *, log=True):
         self.training_iteration = int(iteration)
@@ -126,6 +137,27 @@ class SpecialModeUniformVelocityCommand:
 
     def sample(self, ids, *, episode_time=None, gravity=None, lin_vel=None, ang_vel=None):
         """Sample (motion[N, 2], duration[N]) for the given environment indices."""
+        if not self.start_stop_fraction:
+            return self._sample_uniform(ids, episode_time, gravity, lin_vel, ang_vel)
+        pulse = self.start_stop_env[ids]
+        normal, duration = self._sample_uniform(ids[~pulse], episode_time, gravity, lin_vel, ang_vel)
+        motion = normal.new_zeros((ids.numel(), 2))
+        periods = duration.new_zeros(ids.numel())
+        motion[~pulse], periods[~pulse] = normal, duration
+        pulse_ids = ids[pulse]
+        at_rest = ~self.start_stop_at_rest[pulse_ids]
+        # Newly selected episodes start with a rest period.
+        self.start_stop_at_rest[pulse_ids] = at_rest
+        speed = motion.new_empty(pulse_ids.numel()).uniform_(*self.start_stop["speed_range"])
+        direction = torch.where(torch.rand_like(speed) < 0.5, -1.0, 1.0)
+        motion[pulse, 0] = (speed * direction).masked_fill(at_rest, 0.0)
+        drive_time = torch.empty_like(speed).uniform_(*self.start_stop["drive_seconds"])
+        stop_time = torch.empty_like(speed).uniform_(*self.start_stop["stop_seconds"])
+        periods[pulse] = torch.where(at_rest, stop_time, drive_time)
+        self.is_standing_env[pulse_ids] = at_rest
+        return motion, periods
+
+    def _sample_uniform(self, ids, episode_time, gravity, lin_vel, ang_vel):
         count = int(ids.numel())
         if count == 0:
             return (

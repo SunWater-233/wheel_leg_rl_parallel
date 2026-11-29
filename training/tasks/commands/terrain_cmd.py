@@ -55,7 +55,8 @@ def sample_terrain_command_goals(env, t_ids):
     t_low, t_high = cfg["resampling_time_range"]
     dur_cruise = t_low + u[:, 3] * (t_high - t_low)
     dur = torch.where(in_zone, dur_cruise, 0.85 + 0.55 * u[:, 3])
-    dur = torch.where(do_stop, 0.85 + 0.75 * u[:, 3], dur)
+    stop_low, stop_high = cfg.get("stop_duration_range", (0.85, 1.60))
+    dur = torch.where(do_stop, stop_low + (stop_high - stop_low) * u[:, 3], dur)
     dur = torch.where(do_spin, 0.90 + 0.70 * u[:, 3], dur)
     return torch.stack((vx, wz), dim=1), dur
 

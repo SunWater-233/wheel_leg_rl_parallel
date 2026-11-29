@@ -20,6 +20,7 @@ class BrakingPitchCost:
         self.direction = torch.zeros_like(self.previous_forward)
         self.recovery_elapsed = torch.zeros_like(self.previous_forward)
         self.distance_error = torch.zeros_like(self.previous_forward)
+        self.was_unloaded = torch.zeros_like(self.previous_forward, dtype=torch.bool)
 
     def reset(self, ids):
         self.previous_forward[ids] = 0.0
@@ -27,27 +28,46 @@ class BrakingPitchCost:
         self.direction[ids] = 0.0
         self.recovery_elapsed[ids] = 0.0
         self.distance_error[ids] = 0.0
+        self.was_unloaded[ids] = False
 
     def __call__(self, forward, goal, measured_forward, pitch_projection, pitch_rate, eligible, *, suspended=None):
         cfg = self.settings
         brake_eligible = eligible if suspended is None else eligible | suspended
         stop_requested = brake_eligible & (goal.abs() <= cfg["zero_speed"])
         max_step = MAX_FORWARD_ACCELERATION * self.dt
-        slewed_ref = self.reference_forward + (forward - self.reference_forward).clamp(-max_step, max_step)
+        recontact = (
+            bool(cfg.get("recontact_trigger", False))
+            & stop_requested
+            & eligible
+            & self.was_unloaded
+            & (measured_forward.abs() >= cfg["start_speed"])
+        )
+        recontact_start = recontact & (self.direction == 0.0)
+        recontact_reseed = recontact & (
+            recontact_start | ((measured_forward * self.direction) > (self.reference_forward * self.direction))
+        )
+        base_ref = torch.where(recontact_reseed, measured_forward, self.reference_forward)
+        slewed_ref = base_ref + (forward - base_ref).clamp(-max_step, max_step)
         next_ref = torch.where(stop_requested, slewed_ref, forward)
         reference_speed = next_ref.abs()
         previous_speed = self.reference_forward.abs()
         start = (stop_requested & (self.direction == 0.0) & (previous_speed >= cfg["start_speed"])
                  & (reference_speed < previous_speed))
         direction = torch.where(start, self.reference_forward.sign(), self.direction)
+        direction = torch.where(recontact_start, measured_forward.sign(), direction)
         direction = direction.masked_fill(~stop_requested, 0.0)
         self.previous_forward.copy_(forward)
         self.reference_forward.copy_(next_ref)
 
         recovering = (direction != 0.0) & (reference_speed <= cfg["zero_speed"])
-        self.recovery_elapsed.copy_(torch.where(recovering, self.recovery_elapsed + self.dt * eligible, 0.0))
+        elapsed = torch.where(recontact, 0.0, self.recovery_elapsed)
+        self.recovery_elapsed.copy_(torch.where(recovering, elapsed + self.dt * eligible, 0.0))
         active = (direction != 0.0) & (self.recovery_elapsed <= cfg["recovery_seconds"])
         self.direction.copy_(direction.masked_fill(~active, 0.0))
+        if suspended is not None:
+            self.was_unloaded.copy_(suspended)
+        else:
+            self.was_unloaded.zero_()
 
         # Integrate travel along the commanded braking direction against the slew-limited reference.
         measured_speed = (measured_forward * direction).clamp_min(0.0)
@@ -67,12 +87,61 @@ class BrakingPitchCost:
         )
 
 
+class FlatStartStopCost:
+    """Measure longitudinal travel relative to the launch or parking point."""
+
+    def __init__(self, commands, settings, dt):
+        self.settings = settings
+        self.dt = dt
+        self.position = commands.new_zeros((len(commands), 2))
+        self.heading = torch.zeros_like(self.position)
+        self.launch_direction = torch.zeros_like(commands[:, 0])
+        self.launch_elapsed = torch.zeros_like(self.launch_direction)
+        self.parked = torch.zeros_like(self.launch_direction, dtype=torch.bool)
+
+    def reset(self, ids):
+        self.launch_direction[ids] = 0.0
+        self.launch_elapsed[ids] = 0.0
+        self.parked[ids] = False
+
+    def __call__(self, xy, yaw, goal, forward_speed, pitch_rate, parked_request, launch_request, grounded):
+        cfg = self.settings
+        direction = goal.sign().masked_fill(~launch_request, 0.0)
+        launching = direction != 0
+        start_launch = launching & (direction != self.launch_direction)
+        self.launch_direction.copy_(direction)
+        self.launch_elapsed.copy_(torch.where(start_launch | ~launching, 0.0, self.launch_elapsed + self.dt))
+
+        start_park = parked_request & ~self.parked & grounded & (forward_speed.abs() <= cfg["park_entry_speed"])
+        self.parked.copy_(parked_request & (self.parked | start_park))
+        anchor = start_launch | start_park
+        self.position.copy_(torch.where(anchor[:, None], xy, self.position))
+        heading = torch.stack((yaw.cos(), yaw.sin()), dim=1)
+        self.heading.copy_(torch.where(anchor[:, None], heading, self.heading))
+
+        travel = ((xy - self.position) * self.heading).sum(dim=1)
+        reverse_excess = (-direction * travel - cfg["launch_reverse_tolerance"]).clamp_min(0.0)
+        launch_cost = cfg["launch_reverse_weight"] * (reverse_excess / cfg["launch_reverse_scale"]).square()
+        zero = torch.zeros_like(travel)
+        park_cost = (
+            cfg["park_position_weight"]
+            * smooth_l1_loss(travel / cfg["park_position_scale"], zero, reduction="none")
+            + cfg["park_pitch_rate_weight"]
+            * smooth_l1_loss(pitch_rate / cfg["park_pitch_rate_scale"], zero, reduction="none")
+        )
+        early_launch = launching & (self.launch_elapsed <= cfg["launch_window_seconds"])
+        return grounded * (early_launch * launch_cost + self.parked * park_cost)
+
+
 class ScutRoughReward:
     def __init__(self, env, *, airborne_minimum_height=None):
         self.env = env
         self.settings = env.cfg["scut_rough_reward"]
         braking = self.settings["braking"]
         self.braking_cost = BrakingPitchCost(env.commands, braking, env.control_dt) if braking["enabled"] else None
+        flat = self.settings["flat_start_stop"]
+        enabled = any(flat[key] for key in ("launch_reverse_weight", "park_position_weight", "park_pitch_rate_weight"))
+        self.flat_start_stop_cost = FlatStartStopCost(env.commands, flat, env.control_dt) if enabled else None
         self.previous_actions = torch.zeros_like(env.last_actions)
         self.previous_joint_velocity = torch.zeros_like(env.last_actions)
         self.nonwheel_links = [i for i in range(env.robot.n_links) if i not in env.wheel_links]
@@ -95,6 +164,8 @@ class ScutRoughReward:
     def reset(self, ids):
         if self.braking_cost is not None:
             self.braking_cost.reset(ids)
+        if self.flat_start_stop_cost is not None:
+            self.flat_start_stop_cost.reset(ids)
         self.previous_actions[ids] = 0.0
         self.previous_joint_velocity[ids] = 0.0
         if self.minimum_body_clearance is not None:
@@ -324,13 +395,42 @@ class ScutRoughReward:
             + fall_weight * fallen
         )
         reward = tracking_reward - regularization_cost
+        if self.flat_start_stop_cost is not None:
+            goal_forward, goal_yaw = env.goals[:, :2].unbind(dim=1)
+            parked_request = (
+                stand & (goal_forward.abs() <= tracking["forward_deadband"])
+                & (goal_yaw.abs() <= tracking["yaw_deadband"])
+            )
+            sampler = getattr(env, "special_command_sampler", None)
+            launch_request = goal_forward.abs() > tracking["forward_deadband"]
+            if sampler is None:
+                launch_request.fill_(False)
+            else:
+                launch_request &= sampler.start_stop_env
+            flat = (env.surface == 0) & ~fallen & ~bad_contact
+            grounded = flat & ~airborne & (
+                contact[:, env.wheel_links, 2] > regularization["unloaded_wheel_force_threshold"]
+            ).all(dim=1)
+            reward -= self.flat_start_stop_cost(
+                env.robot.get_pos()[:, :2], env._yaw_from_quat(quat), goal_forward, measured_forward, ang_vel[:, 1],
+                parked_request & flat, launch_request & flat, grounded,
+            )
         if self.braking_cost is not None:
+            braking_cfg = self.settings["braking"]
             on_transition = (env.surface != 0) & getattr(env, "transition_course", False)
-            on_brake_surface = (env.surface == 0) | on_transition
-            eligible = on_brake_surface & ~airborne & ~fallen
+            on_brake_surface = (
+                torch.ones_like(fallen)
+                if braking_cfg.get("terrain_surfaces", False)
+                else (env.surface == 0) | on_transition
+            )
+            grounded_brake = ~airborne
+            if braking_cfg.get("recontact_trigger", False):
+                wheels_loaded = (wheel_force >= regularization["unloaded_wheel_force_threshold"]).any(dim=1)
+                grounded_brake = grounded_brake & wheels_loaded
+            eligible = on_brake_surface & grounded_brake & ~fallen
             suspended = None
-            if self.settings["braking"]["preserve_across_airborne"]:
-                suspended = on_brake_surface & airborne & ~fallen
+            if braking_cfg["preserve_across_airborne"] or braking_cfg.get("recontact_trigger", False):
+                suspended = on_brake_surface & ~grounded_brake & ~fallen
             reward -= self.braking_cost(forward, env.goals[:, 0], measured_forward, gx, ang_vel[:, 1], eligible,
                                         suspended=suspended)
         if self.minimum_body_clearance is None:

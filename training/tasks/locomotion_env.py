@@ -236,6 +236,7 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.command_time = self.commands.new_zeros(self.num_envs)
         self.command_period = settings["command_seconds"]
         self.stationary_episode_fraction = settings["stationary_episode_fraction"]
+        self.stationary_use_nominal_height = settings["stationary_use_nominal_height"]
         if self.stationary_episode_fraction:
             self.stationary_episode = torch.zeros_like(self.episode_length_buf, dtype=torch.bool)
         self.speed_maneuvers = settings["speed_maneuvers"]
@@ -491,6 +492,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         )
         if self.lanes is not None:
             ground_height, height = self._place_on_lanes(ids, qpos, variant, jitter, scut_course, height)
+        if self.stationary_episode_fraction:
+            stationary = torch.rand(ids.numel(), device=self.device) < self.stationary_episode_fraction
+            self.stationary_episode[ids] = self.auto_commands & stationary & (self.surface[ids] == 0)
+            if self.stationary_use_nominal_height:
+                nominal = min(max(self.height_nominal, self.height_low), self.height_high)
+                height = torch.where(self.stationary_episode[ids], nominal, height)
         if self.auto_commands and self.height_maneuver_sequence.numel():
             self._sample_maneuvers(ids)
             self.height_sequence_index[ids] = 0
@@ -639,6 +646,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             else:
                 levels = torch.randint(self.acceleration_levels.numel(), (ids.numel(),), device=self.device)
             self.motion_step[ids, 0] = self.acceleration_levels[levels] * self.control_dt
+        else:
+            self.motion_step[ids, 0] = self.forward_acceleration * self.control_dt
         if self.auto_commands:
             if self.direct_velocity_commands:
                 self.direct_episode[ids] = (
@@ -649,9 +658,18 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             if self.bar_speed is not None:
                 level = torch.randint(self.bar_speed_levels.numel(), (ids.numel(),), device=self.device)
                 self.bar_speed[ids] = self.bar_speed_levels[level]
-            if self.stationary_episode_fraction:
-                stationary = torch.rand(ids.numel(), device=self.device) < self.stationary_episode_fraction
-                self.stationary_episode[ids] = stationary & (self.surface[ids] == 0)
+            sampler = self.special_command_sampler
+            if sampler is not None and sampler.start_stop_fraction:
+                eligible = self.surface[ids] == 0
+                if self.stationary_episode_fraction:
+                    eligible &= ~self.stationary_episode[ids]
+                if self.recovery_fraction:
+                    eligible &= self.recovery_steps[ids] < 0
+                if air_drop_rows is not None:
+                    eligible[air_drop_rows] = False
+                pulse_ids = sampler.select_start_stop(ids[eligible])
+                self.motion_step[pulse_ids, 0] = sampler.start_stop["acceleration"] * self.control_dt
+                self.direct_episode[pulse_ids] = False
             if self.speed_maneuvers and not self.height_maneuver_sequence.numel():
                 self._sample_maneuvers(ids)
             self._sample_motion_goals(ids)

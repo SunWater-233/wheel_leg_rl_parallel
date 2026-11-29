@@ -4,7 +4,7 @@
 #
 # 用法（在 WSL 中直接运行，或在 Windows PowerShell 通过 training/scripts/colab_train.ps1 调用）：
 #   colab_train.sh up      [--session NAME] [--gpus "A100 L4 T4"] [--config ...] [--num-envs 2048] [--iterations 1200] [--init-ckpt PATH] [--run-name NAME]
-#   colab_train.sh sync    [--session NAME]                     # 仅同步本地 training/ 改动到远端
+#   colab_train.sh sync    [--session NAME] [--overlay-base REV] # 同步本地 training/，可包含领先远端的提交
 #   colab_train.sh train   [--session NAME] [--config ...] ...  # 在已有会话上重跑训练与 TensorBoard
 #   colab_train.sh tunnel  [--session NAME] [--live-port 8765] [--tb-port 6006]  # 本机监控端口转发（断线自动清 429 重连）
 #   colab_train.sh status  [--session NAME] [--run-name NAME]   # 查看 GPU、tmux、端口、checkpoints 与最新日志
@@ -38,6 +38,7 @@ LIVE_FPS="8"
 SEED="42"
 SKIP_TESTS="0"
 SKIP_TUNNEL="0"
+OVERLAY_BASE="HEAD"
 
 usage() {
   sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
@@ -68,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     --seed)           SEED="$2"; shift 2 ;;
     --skip-tests)     SKIP_TESTS="1"; shift ;;
     --no-tunnel)      SKIP_TUNNEL="1"; shift ;;
+    --overlay-base)   OVERLAY_BASE="$2"; shift 2 ;;
     -h|--help)        usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
   esac
@@ -103,16 +105,18 @@ pack_and_upload_overlay() {
   local overlay="/tmp/colab_overlay_${SESSION}.tar.gz"
   local list_file="/tmp/colab_overlay_${SESSION}.files"
 
-  # 收集本地 training/ 和 deploy/host/export_policy.py 中所有未提交修改及新增代码/配置
+  # Include tracked differences relative to the remote revision and untracked source files.
   (
     cd "$REPO_ROOT"
-    git -c safe.directory="$REPO_ROOT" status --porcelain -- training deploy/host/export_policy.py \
-      | awk '{print $NF}' \
-      | { grep -Ev '(\.venv/|__pycache__/|outputs/|\.cache/|\.log$)' || true; }
+    git -c safe.directory="$REPO_ROOT" rev-parse --verify "${OVERLAY_BASE}^{commit}" >/dev/null
+    {
+      git -c safe.directory="$REPO_ROOT" diff --name-only --no-renames --diff-filter=ACMRT "$OVERLAY_BASE" -- training deploy/host/export_policy.py
+      git -c safe.directory="$REPO_ROOT" ls-files --others --exclude-standard -- training deploy/host/export_policy.py
+    } | sort -u | { grep -Ev '(\.venv/|__pycache__/|outputs/|\.cache/|\.log$)' || true; }
   ) > "$list_file"
 
   if [[ -s "$list_file" ]]; then
-    echo "=== 打包本地未提交改动 ($(wc -l < "$list_file") 个文件) ==="
+    echo "=== 打包相对 $OVERLAY_BASE 的本地改动 ($(wc -l < "$list_file") 个文件) ==="
     cat "$list_file"
     tar -czf "$overlay" -C "$REPO_ROOT" -T "$list_file"
     "$COLAB" upload -s "$SESSION" "$overlay" /content/colab_overlay.tar.gz

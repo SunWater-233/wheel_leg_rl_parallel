@@ -1,0 +1,10 @@
+{
+    "cache_key": "eyJhcmd1bWVudHMiOlsiLS1sb2dkaXIiLCJ0cmFpbmluZy9vdXRwdXRzL21hbmFnZXIvcnVucyIsIi0taG9zdCIsIjEyNy4wLjAuMSIsIi0tcG9ydCIsIjYwMDYiXSwiY29uZmlndXJlX2t3YXJncyI6e30sIndvcmtpbmdfZGlyZWN0b3J5IjoiRTpcXFByb2plY3RHYXJhZ2VcXFJvYm9NYXRlclxcUkxcXHdoZWVsX2xlZ19ybF9wYXJhbGxlbCJ9",
+    "db": "",
+    "logdir": "training/outputs/manager/runs",
+    "path_prefix": "",
+    "pid": 4832,
+    "port": 6006,
+    "start_time": 1796004702,
+    "version": "2.21.0"
+}

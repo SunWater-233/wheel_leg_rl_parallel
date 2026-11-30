@@ -1,0 +1,14 @@
+extends = "v02_sim2real_stage4_park_estimator.toml"
+
+# Conservative warm start for an already trained parking policy.
+[ppo]
+save_interval = 20
+max_action_std = 0.12
+init_checkpoint_min_std = 0.06
+
+[ppo.algorithm]
+learning_rate = 2e-5
+schedule = "fixed"
+clip_param = 0.12
+entropy_coef = 0.001
+num_learning_epochs = 4

@@ -92,6 +92,10 @@ def build_locomotion_observations(env, lin_vel, ang_vel, gravity):
     observations = {"policy": policy, "critic": critic}
     if env.actor_true_forward_speed:
         observations["body_forward_speed"] = lin_vel[:, :1].contiguous()
+    if getattr(env, "learned_parking", False):
+        measured_speed = lin_vel[:, :1] * gravity[:, 1:].norm(dim=1, keepdim=True)
+        observations["parking_context"] = env.parking_context.clone()
+        observations["parking_target"] = torch.cat((measured_speed, env.parking_target), dim=1)
     if env.policy_history is not None:
         if env.history_needs_fill.any():
             fill = env.history_needs_fill

@@ -14,6 +14,7 @@ def configure_eval_locomotion(locomotion: dict, batch: CheckpointBatch) -> None:
     """Align shared locomotion observation settings across a batch of checkpoints."""
     locomotion["actor_true_forward_speed"] = batch.any_speed_input
     locomotion["actor_history_steps"] = batch.max_history_steps
+    locomotion["learned_parking"] = any(cfg["task"]["locomotion"]["learned_parking"] for cfg, _ in batch.snapshots)
 
 
 def load_eval_policies(env, batch: CheckpointBatch, *, ppo_override: dict | None = None):
@@ -30,6 +31,7 @@ def load_eval_policies(env, batch: CheckpointBatch, *, ppo_override: dict | None
                 path,
                 actor_true_forward_speed=use_speed,
                 actor_history_steps=steps,
+                learned_parking=cfg["task"]["locomotion"]["learned_parking"],
             )
         )
     return policies

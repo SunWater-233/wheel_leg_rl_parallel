@@ -13,7 +13,13 @@ def train(env, options, output, settings, live_view=None):
         env.enable_observation_noise()
     actor_speed = getattr(env, "actor_true_forward_speed", False)
     history_steps = getattr(env, "actor_history_steps", 1)
-    runner = RobotRunner(
+    learned_parking = getattr(env, "learned_parking", False)
+    runner_class = RobotRunner
+    if learned_parking:
+        from rl.parking_policy import ParkingRunner
+
+        runner_class = ParkingRunner
+    runner = runner_class(
         env,
         runner_config(settings["ppo"], actor_true_forward_speed=actor_speed, actor_history_steps=history_steps),
         log_dir=str(output),
@@ -32,7 +38,8 @@ def train(env, options, output, settings, live_view=None):
             options.init_checkpoint,
             load_optimizer=False,
             initialize_actor_speed=actor_speed,
-            initialize_actor_history=history_steps > 1,
+            initialize_actor_history=history_steps > 1 and not learned_parking,
+            initialize_parking=learned_parking,
         )
         runner.current_learning_iteration = 0
         min_std = settings["ppo"].get("init_checkpoint_min_std", 0.0)

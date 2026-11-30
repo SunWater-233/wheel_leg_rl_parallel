@@ -188,7 +188,8 @@ def main():
                 src = checkpoint_settings["task"]["locomotion"]
                 dst = settings["task"]["locomotion"]
                 if src["enabled"] and dst["enabled"]:
-                    for key in ("actor_history_steps", "actor_true_forward_speed", "critic_terrain_observations"):
+                    for key in ("actor_history_steps", "actor_true_forward_speed", "critic_terrain_observations",
+                                "learned_parking"):
                         dst[key] = src[key]
     except (OSError, ValueError) as error:
         parser.error(str(error))

@@ -113,6 +113,8 @@ park_position_scale = 0.05          # m
 park_pitch_rate_weight = 0.0
 park_pitch_rate_scale = 0.10       # rad/s
 park_entry_speed = 0.10            # m/s
+park_leg_curvature_weight = 0.0
+park_wheel_curvature_weight = 0.0
 
 [task.scut_rough_reward.airborne]
 body_clearance_scan_radius = 0.01            # 取车身下方九个点估算地面高度，采样网格的半宽，单位为米
@@ -203,6 +205,7 @@ joint_velocity = 0.0 # 关节角速度，单位为弧度/秒，在观测缩放�
 enabled = false                   # 是否启用连续腿高任务
 critic_terrain_observations = false # 向 critic 提供轮子接触和轮边地形高度
 actor_true_forward_speed = false # Diagnostic only: expose simulated body-frame vx to the actor.
+learned_parking = false
 actor_history_steps = 1           # 策略观测堆叠的历史帧数（1 表示仅当前帧，>1 表示当前帧 + 过去 N-1 帧本体历史）
 leg_torque_limit = 12.0           # 单个主动腿关节的力矩上限，单位为牛·米
 wheel_torque_limit = 5.0          # 单侧轮端伺服的力矩上限，单位为牛·米

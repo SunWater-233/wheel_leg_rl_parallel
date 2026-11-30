@@ -173,7 +173,7 @@ class ScutRoughReward:
             self.wheel_contact_time[ids] = 0.0
             self.body_contact_time[ids] = 0.0
 
-    def _motion_cost(self, actions, joint_velocity, wheels, quat):
+    def _motion_cost(self, actions, joint_velocity, wheels, quat, park_gate=None):
         env = self.env
         cfg = self.settings["motion"]
         action_delta = actions - env.last_actions
@@ -196,6 +196,12 @@ class ScutRoughReward:
             + cfg["wheel_gap_threshold_weight"] * (wheel_gap > cfg["wheel_gap_threshold"]).float()
             + (cfg["wheel_gap_scale"] * wheel_gap).square()
         )
+        if park_gate is not None:
+            park = self.settings["flat_start_stop"]
+            cost += park_gate * (
+                park["park_leg_curvature_weight"] * curvature[:, :4].sum(dim=1)
+                + park["park_wheel_curvature_weight"] * curvature[:, 4:].sum(dim=1)
+            )
         overflow_weight = cfg["leg_action_overflow_weight"]
         if overflow_weight > 0.0:
             leg_limit = 0.35 / env.leg_action_scale
@@ -282,7 +288,6 @@ class ScutRoughReward:
         torque = env.robot.get_dofs_control_force(env.action_dofs)
         wheels = torch.stack([wheel.get_anchor_pos() for wheel in env.wheels], dim=1)
         quat = env.robot.get_quat().contiguous()
-        motion_cost = self._motion_cost(actions, joint_velocity, wheels, quat)
         wheel_force = contact[:, env.wheel_links].norm(dim=-1)
         if self.minimum_body_clearance is None:
             airborne = torch.zeros_like(fallen)
@@ -300,6 +305,23 @@ class ScutRoughReward:
             yaw_target = yaw.masked_fill(yaw.abs() < tracking["yaw_deadband"], 0.0)
         gx, gy = gravity[:, :2].unbind(dim=1)
         measured_forward = lin_vel[:, 0] * gravity[:, 1:].norm(dim=1)
+        park_gate = None
+        park = self.settings["flat_start_stop"]
+        if self.flat_start_stop_cost is not None and (
+            park["park_leg_curvature_weight"] or park["park_wheel_curvature_weight"]
+        ):
+            goal_forward, goal_yaw = env.goals[:, :2].unbind(dim=1)
+            parked = (
+                self.flat_start_stop_cost.parked & stand & (env.surface == 0) & ~airborne & ~fallen & ~bad_contact
+                & (goal_forward.abs() <= tracking["forward_deadband"])
+                & (goal_yaw.abs() <= tracking["yaw_deadband"])
+                & (contact[:, env.wheel_links, 2] > regularization["unloaded_wheel_force_threshold"]).all(dim=1)
+            )
+            # Fade added smoothing when velocity or pitch rate calls for a balance recovery.
+            speed_gate = (1.0 - measured_forward.abs() / 0.15).clamp(0.0, 1.0)
+            pitch_gate = (1.0 - ang_vel[:, 1].abs() / 0.8).clamp(0.0, 1.0)
+            park_gate = parked * speed_gate * pitch_gate
+        motion_cost = self._motion_cost(actions, joint_velocity, wheels, quat, park_gate)
         forward_error = forward_target - measured_forward
         yaw_error = yaw_target - ang_vel[:, 2]
         height_error = env.body_clearance - (env.commands[:, 2] + env.body_height_offset)

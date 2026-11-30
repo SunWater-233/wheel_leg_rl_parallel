@@ -13,9 +13,11 @@ from itertools import product
 from math import radians, tau
 
 import genesis as gs
+from genesis.utils.geom import inv_transform_by_quat
 import torch
 
 from configs.schema import MAX_FORWARD_ACCELERATION, MAX_FORWARD_SPEED
+from parking_reference import CONTEXT_WIDTH, ParkingReference
 from robots.v02.adapter import WheelLegFlatEnv
 from robots.v02.spec import HALF_TRACK, HOME_JOINTS, STANCE_SPAWN_GAP, WHEEL_TARGET_LIMIT
 from robots.v02.stance import solve_stances
@@ -263,6 +265,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.observation_noise = None
         self.actor_true_forward_speed = settings["actor_true_forward_speed"]
         self.actor_history_steps = settings["actor_history_steps"]
+        self.learned_parking = settings.get("learned_parking", False)
+        if self.learned_parking:
+            self.parking_reference = ParkingReference(torch, self.commands.new_zeros((self.num_envs, 7)))
+            self.parking_context = self.commands.new_zeros((self.num_envs, CONTEXT_WIDTH))
+            self.parking_position = torch.zeros_like(self.commands[:, :2])
+            self.parking_target = torch.zeros_like(self.commands[:, :2])
         self.policy_obs_dim = 28
         if self.actor_history_steps > 1:
             self.policy_history = self.commands.new_zeros((
@@ -534,6 +542,10 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             self.policy_history[ids] = 0.0
             self.last_policy_obs[ids] = 0.0
             self.history_needs_fill[ids] = True
+        if getattr(self, "learned_parking", False):
+            self.parking_reference.reset(ids)
+            self.parking_context[ids] = 0.0
+            self.parking_target[ids] = 0.0
         self.episode_length_buf[ids] = 0
         reset_episode_metrics(self, ids)
         if self.terrain_traversal:
@@ -803,8 +815,33 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.landing_elapsed.add_(self.control_dt).clamp_max_(self.landing_seconds)
         self.landing_elapsed.masked_fill_(touchdown, 0.0)
 
+    def _update_parking_reference(self, extras, ang_vel):
+        quat = self.robot.get_quat().contiguous()
+        yaw = self._yaw_from_quat(quat)
+        gravity = inv_transform_by_quat(self.world_gravity, quat)
+        pitch = torch.atan2(gravity[:, 0], gravity[:, 1:].norm(dim=1))
+        joints = self.robot.get_dofs_position(self.action_dofs) * self.action_direction
+        wheels = self.robot.get_dofs_velocity(self.wheel_dofs) * (self.wheel_direction * self.wheel_radius)
+        pose = torch.cat((joints[:, 4:], joints[:, :4], pitch[:, None]), dim=1)
+        request = (
+            (self.goals[:, 0].abs() <= 0.04) & (self.commands[:, 0].abs() <= 0.04)
+            & (self.goals[:, 1].abs() <= 0.05) & (self.commands[:, 1].abs() <= 0.05)
+            & (self.height_rate.abs() <= 0.02) & ~extras["fallen"] & (gravity[:, 2] < -0.92)
+        )
+        context, started = self.parking_reference.update(pose, yaw, wheels, ang_vel[:, 1], request, self.control_dt)
+        self.parking_context.copy_(context)
+        xy = self.robot.get_pos()[:, :2]
+        self.parking_position.copy_(torch.where(started[:, None], xy, self.parking_position))
+        heading = self.parking_reference.yaw
+        delta = (xy - self.parking_position) * torch.stack((heading.cos(), heading.sin()), dim=1)
+        valid_label = self.parking_reference.valid & extras["wheel_contacts"].all(dim=1)
+        self.parking_target[:, 0] = delta.sum(dim=1)
+        self.parking_target[:, 1] = valid_label
+
     def _after_step(self, extras, done, lin_vel, ang_vel):
         shift_policy_history(self)
+        if getattr(self, "learned_parking", False):
+            self._update_parking_reference(extras, ang_vel)
         if self.critic_scan_offsets is not None:
             self.critic_wheel_contacts.copy_(extras["wheel_contacts"])
         if self.training_rollout_steps:

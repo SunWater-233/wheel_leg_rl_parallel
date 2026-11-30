@@ -549,13 +549,13 @@ def solve_nominal_legs(model_path: Path, height_limits: tuple[float, float]) -> 
         return heights, nominal_legs, "pure-numpy-cad"
 
 
-def extract_actor_layers(state_dict: dict[str, np.ndarray]) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    pattern = re.compile(r"^actor\.(\d+)\.weight$")
+def extract_actor_layers(state_dict: dict[str, np.ndarray], name="actor") -> tuple[list[np.ndarray], list[np.ndarray]]:
+    pattern = re.compile(rf"^{re.escape(name)}\.(\d+)\.weight$")
     indices = sorted(int(m.group(1)) for k in state_dict if (m := pattern.match(k)))
     if not indices:
-        raise ValueError("No actor.<idx>.weight tensors found in checkpoint state_dict")
-    weights = [np.asarray(state_dict[f"actor.{i}.weight"], dtype=np.float32) for i in indices]
-    biases = [np.asarray(state_dict[f"actor.{i}.bias"], dtype=np.float32) for i in indices]
+        raise ValueError(f"No {name}.<idx>.weight tensors found in checkpoint state_dict")
+    weights = [np.asarray(state_dict[f"{name}.{i}.weight"], dtype=np.float32) for i in indices]
+    biases = [np.asarray(state_dict[f"{name}.{i}.bias"], dtype=np.float32) for i in indices]
     return weights, biases
 
 
@@ -690,13 +690,22 @@ def export_bundle(
 
     history_steps = int(loco.get("actor_history_steps", 1))
     single_obs_dim = 28
-    expected_in_dim = single_obs_dim * history_steps
+    learned_parking = bool(loco.get("learned_parking", False))
+    history_dim = single_obs_dim * history_steps
+    expected_in_dim = history_dim + (3 if learned_parking else 0)
+    encoders = {}
+    if learned_parking:
+        for name, input_dim in (("velocity_encoder", history_dim), ("position_encoder", 7)):
+            encoder_weights, encoder_biases = extract_actor_layers(state_dict, name)
+            if encoder_weights[0].shape[1] != input_dim or encoder_weights[-1].shape[0] != 1:
+                raise ValueError(f"Unexpected {name} input/output dimensions")
+            encoders[name] = (encoder_weights, encoder_biases)
     actual_in_dim = int(weights[0].shape[1])
     actual_out_dim = int(weights[-1].shape[0])
     if actual_in_dim != expected_in_dim:
         raise ValueError(
             f"Actor input dim mismatch: weights expect {actual_in_dim}, "
-            f"but 28 * actor_history_steps({history_steps}) = {expected_in_dim}"
+            f"but the observation contract expects {expected_in_dim}"
         )
     if actual_out_dim != 6:
         raise ValueError(f"Actor output dim mismatch: expected 6, got {actual_out_dim}")
@@ -714,6 +723,12 @@ def export_bundle(
     parity_max_err = verify_torch_parity(
         checkpoint_path, weights, biases, activation, norm_mean, norm_std, norm_eps
     )
+    for encoder_weights, encoder_biases in encoders.values():
+        error = verify_torch_parity(
+            checkpoint_path, encoder_weights, encoder_biases, "elu", None, None, norm_eps
+        )
+        if error is not None:
+            parity_max_err = max(parity_max_err or 0.0, error)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     npz_payload: dict[str, np.ndarray] = {
@@ -728,6 +743,11 @@ def export_bundle(
     for i, (w, b) in enumerate(zip(weights, biases)):
         npz_payload[f"w_{i}"] = w.astype(np.float32)
         npz_payload[f"b_{i}"] = b.astype(np.float32)
+    for name, (encoder_weights, encoder_biases) in encoders.items():
+        npz_payload[f"{name}_layers"] = np.array(len(encoder_weights), dtype=np.int32)
+        for i, (weight, bias) in enumerate(zip(encoder_weights, encoder_biases)):
+            npz_payload[f"{name}_w_{i}"] = weight
+            npz_payload[f"{name}_b_{i}"] = bias
     if norm_mean is not None and norm_std is not None:
         npz_payload["obs_norm_mean"] = norm_mean.astype(np.float32)
         npz_payload["obs_norm_std"] = norm_std.astype(np.float32)
@@ -743,7 +763,7 @@ def export_bundle(
     np.savez(npz_path, **npz_payload)
 
     meta = {
-        "bundle_version": 1,
+        "bundle_version": 2 if learned_parking else 1,
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_sha256": sha256(checkpoint_path.read_bytes()).hexdigest(),
@@ -760,6 +780,7 @@ def export_bundle(
             "single_obs_dim": single_obs_dim,
             "actor_history_steps": history_steps,
             "actor_input_dim": expected_in_dim,
+            "learned_parking": learned_parking,
             "action_dim": 6,
             "activation": activation,
             "hidden_dims": [int(w.shape[0]) for w in weights[:-1]],
@@ -823,7 +844,7 @@ def main() -> int:
         f"Exported deploy bundle -> {bundle_dir}\n"
         f"  loader={meta['checkpoint_loader']}, stance={meta['stance_solver']}, "
         f"torch_parity={meta['torch_parity_max_abs_err']}\n"
-        f"  obs={c['single_obs_dim']}x{c['actor_history_steps']}={c['actor_input_dim']}D -> "
+        f"  obs={c['single_obs_dim']}x{c['actor_history_steps']} -> actor {c['actor_input_dim']}D -> "
         f"MLP{c['hidden_dims']}({c['activation']}) -> {c['action_dim']}D\n"
         f"  height={c['height_range']} m, limits=({c['leg_torque_limit']} / {c['wheel_torque_limit']} N.m), "
         f"cad_grid={c['has_cad_fk_grid']}"

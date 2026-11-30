@@ -20,6 +20,11 @@ HOST_DIR = Path(__file__).resolve().parent
 DEPLOY_TOOLS_DIR = HOST_DIR.parent / "wheel_leg_deploy" / "Tools"
 if str(DEPLOY_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(DEPLOY_TOOLS_DIR))
+TRAINING_DIR = HOST_DIR.parents[1] / "training"
+if str(TRAINING_DIR) not in sys.path:
+    sys.path.insert(0, str(TRAINING_DIR))
+
+from parking_reference import CONTEXT_WIDTH, ParkingReference  # noqa: E402
 
 from telemetry_capture import (  # noqa: E402
     Observation,
@@ -195,6 +200,8 @@ class PolicyBundle:
         self.single_obs_dim = int(self.contract["single_obs_dim"])
         self.history_steps = int(self.contract["actor_history_steps"])
         self.input_dim = int(self.contract["actor_input_dim"])
+        self.learned_parking = bool(self.contract.get("learned_parking", False))
+        self.history_dim = self.single_obs_dim * self.history_steps
         self.control_dt = float(self.contract["control_dt"])
         self.height_low = float(self.contract["height_range"][0])
         self.height_high = float(self.contract["height_range"][1])
@@ -220,6 +227,14 @@ class PolicyBundle:
             n_layers = int(data["num_layers"])
             self.weights = [np.array(data[f"w_{i}"], dtype=np.float32) for i in range(n_layers)]
             self.biases = [np.array(data[f"b_{i}"], dtype=np.float32) for i in range(n_layers)]
+            self.encoders = {}
+            if self.learned_parking:
+                for name in ("velocity_encoder", "position_encoder"):
+                    self.encoders[name] = [
+                        (np.array(data[f"{name}_w_{i}"], dtype=np.float32),
+                         np.array(data[f"{name}_b_{i}"], dtype=np.float32))
+                        for i in range(int(data[f"{name}_layers"]))
+                    ]
             self.pose_heights = np.array(data["pose_heights"], dtype=np.float64)
             self.nominal_legs_unified = np.array(data["nominal_legs_unified"], dtype=np.float64)
             self.leg_bias_unified = np.array(data["leg_bias_unified"], dtype=np.float64)
@@ -309,8 +324,23 @@ class PolicyBundle:
                 out.append(vec[0] * up_x + vec[1] * up_z)
         return (out[0], out[1])
 
-    def forward(self, obs_vec: np.ndarray) -> np.ndarray:
-        x = np.asarray(obs_vec, dtype=np.float32).reshape(self.input_dim)
+    def _encode(self, name: str, values: np.ndarray) -> np.ndarray:
+        layers = self.encoders[name]
+        for idx, (weight, bias) in enumerate(layers):
+            values = values @ weight.T + bias
+            if idx < len(layers) - 1:
+                values = np.where(values > 0.0, values, np.expm1(np.clip(values, -80.0, 0.0)))
+        return values
+
+    def forward(self, obs_vec: np.ndarray, parking_context: np.ndarray | None = None) -> np.ndarray:
+        x = np.asarray(obs_vec, dtype=np.float32).reshape(self.history_dim)
+        if self.learned_parking:
+            if parking_context is None:
+                parking_context = np.zeros(CONTEXT_WIDTH, dtype=np.float32)
+            valid = parking_context[-1:]
+            speed = np.clip(self._encode("velocity_encoder", x), -6.0, 6.0)
+            position = np.clip(self._encode("position_encoder", parking_context[:-1]), -3.5, 3.5)
+            x = np.concatenate((x, speed, position * valid, valid))
         if self.norm_mean is not None and self.norm_std is not None:
             x = (x - self.norm_mean) / (self.norm_std + np.float32(self.norm_eps))
         if self._torch_net is not None:
@@ -363,12 +393,17 @@ class WheelLegPolicyController:
         self.heading_turning = False
         self.last_cmd_wz = 0.0
         self.prev_rl_active = False
+        self.parking_reference = ParkingReference(np, np.zeros((1, 7), dtype=np.float32)) if bundle.learned_parking else None
+        self.parking_timestamp_ms = None
 
     def reset_for_handover(self, obs: Observation) -> None:
         self.last_actions.fill(0.0)
         if self.history is not None:
             self.history.fill(0.0)
         self.history_needs_fill = True
+        if self.parking_reference is not None:
+            self.parking_reference.reset()
+            self.parking_timestamp_ms = None
         h_init = float(obs.height_set)
         if not math.isfinite(h_init):
             h_init = self.bundle.height_nominal
@@ -534,10 +569,33 @@ class WheelLegPolicyController:
         else:
             obs_history = obs_policy.copy()
 
+        parking_context = None
+        if self.parking_reference is not None:
+            timestamp = obs.timestamp_ms
+            elapsed = 0 if self.parking_timestamp_ms is None else (timestamp - self.parking_timestamp_ms) & 0xFFFFFFFF
+            self.parking_timestamp_ms = timestamp
+            if elapsed > 50:
+                self.parking_reference.reset()
+                elapsed = 0
+            pitch = math.atan2(gravity[0], math.hypot(gravity[1], gravity[2]))
+            wheel_angles = np.array([obs.motors[idx[j]].position_multi for j in (4, 5)]) * signs[4:6]
+            pose = np.concatenate((wheel_angles, q_sim_u, [pitch])).astype(np.float32)
+            request = (
+                mcu_wants_rl and obs.fault_flags == 0 and abs(obs.vx_set) <= 0.04 and abs(cmd_vx) <= 0.04
+                and abs(obs.wz_set) <= 0.05 and abs(cmd_wz) <= 0.05 and abs(height_rate) <= 0.02
+                and gravity[2] < -0.92 and np.isfinite(pose).all()
+            )
+            context, _ = self.parking_reference.update(
+                pose[None, :], np.asarray([yaw_rad], dtype=np.float32),
+                dq_sim_u[None, 4:6] * self.bundle.wheel_radius, np.asarray([obs.gyro[1]]),
+                np.asarray([request]), elapsed / 1000.0,
+            )
+            parking_context = context[0]
+
         # Run inference even in dry_run / standby so shadow logs capture policy behavior
         t0 = time.perf_counter_ns()
         if np.isfinite(obs_history).all():
-            raw_actions = self.bundle.forward(obs_history)
+            raw_actions = self.bundle.forward(obs_history, parking_context)
             actions = np.clip(raw_actions, -10.0, 10.0).astype(np.float32)
         else:
             actions = np.zeros(6, dtype=np.float32)

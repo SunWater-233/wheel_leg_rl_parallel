@@ -1,6 +1,7 @@
 """Checkpoint loading, observation-contract validation, and warm-start weight padding hooks."""
 
 from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +34,8 @@ def add_actor_history_inputs(module, state, prefix, *_):
         print(f"Initialized {extra_dims} actor history inputs with zero weights", flush=True)
 
 
-def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=False, initialize_actor_history=False):
+def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=False, initialize_actor_history=False,
+                    initialize_parking=False):
     def add_critic_inputs(module, state, prefix, *_):
         name = f"{prefix}critic.0.weight"
         old = state.get(name)
@@ -46,6 +48,22 @@ def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=Fals
         state[name] = torch.nn.functional.pad(old, (0, extra_dims))
         print(f"Initialized {extra_dims} terrain critic inputs with zero weights", flush=True)
 
+    def initialize_parking_from_actor(module, state, prefix, *_):
+        from parking_reference import ESTIMATE_WIDTH
+
+        name = f"{prefix}actor.0.weight"
+        old = state.get(name)
+        shape = module.actor[0].weight.shape
+        if old is None or old.shape != (shape[0], shape[1] - ESTIMATE_WIDTH):
+            return
+        if any(key.startswith((f"{prefix}velocity_encoder.", f"{prefix}position_encoder.")) for key in state):
+            return
+        state[name] = torch.nn.functional.pad(old, (0, ESTIMATE_WIDTH))
+        for key, value in module.state_dict().items():
+            if key.startswith(("velocity_encoder.", "position_encoder.")):
+                state[f"{prefix}{key}"] = value
+        print("Initialized parking encoders and zero-weight actor inputs", flush=True)
+
     with ExitStack() as stack:
         if initialize_actor_speed:
             stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(add_actor_speed_input))
@@ -53,6 +71,10 @@ def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=Fals
             if load_optimizer:
                 raise ValueError("Use --init-checkpoint to add history observations to an existing actor")
             stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(add_actor_history_inputs))
+        if initialize_parking:
+            if load_optimizer:
+                raise ValueError("Use --init-checkpoint to add parking inputs to an existing actor")
+            stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(initialize_parking_from_actor))
         if isinstance(runner.env, WheelLegLocomotionEnv) and runner.env.critic_scan_offsets is not None:
             stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(add_critic_inputs))
         info = runner.load(str(path), load_optimizer=load_optimizer, map_location=str(runner.env.device)) or {}
@@ -76,7 +98,7 @@ class CheckpointBatch:
 
     @property
     def first_settings(self) -> dict:
-        return self.snapshots[0][0]
+        return deepcopy(self.snapshots[0][0])
 
     @property
     def first_run(self) -> dict:
@@ -111,12 +133,20 @@ def load_checkpoint_snapshots(checkpoints, *, require_same_model=False):
     )
 
 
-def build_inference_policy(env, ppo, checkpoint, *, actor_true_forward_speed=False, actor_history_steps=1):
+def build_inference_policy(env, ppo, checkpoint, *, actor_true_forward_speed=False, actor_history_steps=1,
+                           learned_parking=None):
+    if learned_parking is None:
+        learned_parking = getattr(env, "learned_parking", False)
     cfg = runner_config(
         ppo,
         actor_true_forward_speed=actor_true_forward_speed,
         actor_history_steps=actor_history_steps,
     )
-    runner = OnPolicyRunner(env, cfg, device=str(env.device))
+    runner_class = OnPolicyRunner
+    if learned_parking:
+        from rl.parking_policy import ParkingRunner
+
+        runner_class = ParkingRunner
+    runner = runner_class(env, cfg, device=str(env.device))
     load_checkpoint(runner, checkpoint, load_optimizer=False)
     return runner.get_inference_policy(device=env.device)

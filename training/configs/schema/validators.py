@@ -393,6 +393,10 @@ def validate_settings(settings):
         raise ValueError("actor_history_steps must be an integer in [1, 20]")
     if history_steps > 1 and not locomotion["enabled"]:
         raise ValueError("Actor observation history requires enabled locomotion")
+    if locomotion["learned_parking"] and (
+        not locomotion["enabled"] or history_steps < 2 or locomotion["actor_true_forward_speed"]
+    ):
+        raise ValueError("Learned parking requires locomotion history and deployable actor observations")
     heading_hold = locomotion["heading_hold"]
     if heading_hold["enabled"] and not locomotion["enabled"]:
         raise ValueError("Heading hold requires enabled locomotion")

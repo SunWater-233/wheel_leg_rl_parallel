@@ -102,7 +102,17 @@ def build_locomotion_observations(env, lin_vel, ang_vel, gravity):
             env.policy_history[fill] = policy[fill, None, :]
             env.history_needs_fill[fill] = False
         env.last_policy_obs.copy_(policy)
-        observations["policy_history"] = env.policy_history.reshape(env.num_envs, -1).clone()
+        if env.actor_history_steps > 1:
+            observations["policy_history"] = env.policy_history[:, :env.actor_history_steps - 1].flatten(1).clone()
+        if getattr(env, "rma_history_steps", 0):
+            observations["rma_history"] = torch.cat(
+                (policy, env.policy_history[:, :env.rma_history_steps - 1].flatten(1)), dim=1,
+            )
+            delays = [
+                policy.new_zeros((env.num_envs, 1)) if delay is None else delay.reshape(-1, 1) * 0.1
+                for delay in (env.leg_delay_steps, env.wheel_delay_steps, env.imu_obs_delay_steps)
+            ]
+            observations["rma_factors"] = torch.cat((env.rma_dynamics, *delays), dim=1)
     return TensorDict(observations, batch_size=[env.num_envs])
 
 

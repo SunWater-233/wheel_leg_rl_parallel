@@ -60,14 +60,18 @@ def randomize_dynamics(env, settings):
         robot.set_dofs_kp(robot.get_dofs_kp(env.leg_dofs) * kp_scale, env.leg_dofs)
 
     kv_low, kv_high = settings.get("leg_kv_scale", (1.0, 1.0))
+    leg_damping_scale = torch.ones_like(scale)
     if (kv_low, kv_high) != (1.0, 1.0):
         kv_scale = template.new_empty((count, len(env.leg_dofs))).uniform_(kv_low, kv_high).masked_fill(nominal[:, None], 1.0)
         robot.set_dofs_kv(robot.get_dofs_kv(env.leg_dofs) * kv_scale, env.leg_dofs)
+        leg_damping_scale = kv_scale.mean(dim=1)
 
     wkv_low, wkv_high = settings.get("wheel_kv_scale", (1.0, 1.0))
+    wheel_damping_scale = torch.ones_like(scale)
     if (wkv_low, wkv_high) != (1.0, 1.0):
         wkv_scale = template.new_empty((count, len(env.wheel_dofs))).uniform_(wkv_low, wkv_high).masked_fill(nominal[:, None], 1.0)
         robot.set_dofs_kv(robot.get_dofs_kv(env.wheel_dofs) * wkv_scale, env.wheel_dofs)
+        wheel_damping_scale = wkv_scale.mean(dim=1)
 
     warm_low, warm_high = settings.get("wheel_armature_scale", (1.0, 1.0))
     if (warm_low, warm_high) != (1.0, 1.0):
@@ -75,6 +79,15 @@ def randomize_dynamics(env, settings):
         warm_scale.masked_fill_(nominal[:, None], 1.0)
         robot.set_dofs_armature(robot.get_dofs_armature(env.wheel_dofs) * warm_scale, env.wheel_dofs)
 
+    if getattr(env, "rma_mode", "off") != "off":
+        # Only left/right invariant factors are used by the mirrored policy.
+        env.rma_dynamics = torch.stack((
+            (scale - 1.0) * 4.0,
+            center_shift[:, 0] * 40.0,
+            (sampled_friction - baseline) * 2.0,
+            (leg_damping_scale - 1.0) * 2.0,
+            (wheel_damping_scale - 1.0) * 2.0,
+        ), dim=1)
     counts = [int((sampled_friction == mu).sum()) for mu in friction]
     print(f"Domain randomization: {int(nominal.sum())}/{count} nominal; "
           f"friction bucket counts {dict(zip(settings['contact_friction'], counts))}; "

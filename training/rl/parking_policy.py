@@ -11,11 +11,14 @@ from rl.runner import RobotRunner
 
 
 class ParkingActorCritic(ActorCritic):
-    def __init__(self, obs, obs_groups, num_actions, **kwargs):
+    def __init__(self, obs, obs_groups, num_actions, *, actor_context=None, **kwargs):
         context = obs["parking_context"]
         dimensions = obs.copy()
         dimensions["parking_estimates"] = context[:, :ESTIMATE_WIDTH]
         groups = {**obs_groups, "policy": [*obs_groups["policy"], "parking_estimates"]}
+        if actor_context is not None:
+            dimensions["actor_context"] = actor_context
+            groups["policy"].append("actor_context")
         super().__init__(dimensions, groups, num_actions, **kwargs)
         history_width = sum(obs[key].shape[-1] for key in obs_groups["policy"])
         self.velocity_encoder = nn.Sequential(nn.Linear(history_width, 64), nn.ELU(), nn.Linear(64, 1))
@@ -86,12 +89,18 @@ class ParkingPPO(PPO):
 
 
 class ParkingRunner(RobotRunner):
+    policy_class = ParkingActorCritic
+    algorithm_class = ParkingPPO
+
+    def _make_policy(self, obs):
+        return self.policy_class(obs, self.cfg["obs_groups"], self.env.num_actions, **self.policy_cfg)
+
     def _construct_algorithm(self, obs):
         self.alg_cfg = resolve_rnd_config(self.alg_cfg, obs, self.cfg["obs_groups"], self.env)
         self.alg_cfg = resolve_symmetry_config(self.alg_cfg, self.env)
         self.policy_cfg.pop("class_name")
         self.alg_cfg.pop("class_name")
-        policy = ParkingActorCritic(obs, self.cfg["obs_groups"], self.env.num_actions, **self.policy_cfg)
-        algorithm = ParkingPPO(policy, device=self.device, **self.alg_cfg, multi_gpu_cfg=self.multi_gpu_cfg)
+        policy = self._make_policy(obs)
+        algorithm = self.algorithm_class(policy, device=self.device, **self.alg_cfg, multi_gpu_cfg=self.multi_gpu_cfg)
         algorithm.init_storage("rl", self.env.num_envs, self.num_steps_per_env, obs, [self.env.num_actions])
         return algorithm

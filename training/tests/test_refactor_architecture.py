@@ -77,9 +77,13 @@ class RefactorArchitectureTest(unittest.TestCase):
         self.assertAlmostEqual(v02_spec.STANCE_SPAWN_GAP, mod.STANCE_SPAWN_GAP)
 
     def test_eval_harness_locomotion_alignment(self):
+        legacy = {"task": {"locomotion": {"learned_parking": False, "rma_mode": "off"}}}
+        rma = {"task": {"locomotion": {
+            "learned_parking": True, "rma_mode": "student", "rma_history_steps": 25,
+        }}}
         batch = CheckpointBatch(
             paths=(Path("a.pt"), Path("b.pt")),
-            snapshots=(({}, {}), ({}, {})),
+            snapshots=((legacy, {}), (rma, {})),
             speed_inputs=(False, True),
             history_steps=(1, 5),
         )
@@ -87,6 +91,8 @@ class RefactorArchitectureTest(unittest.TestCase):
         configure_eval_locomotion(locomotion, batch)
         self.assertTrue(locomotion["actor_true_forward_speed"])
         self.assertEqual(locomotion["actor_history_steps"], 5)
+        self.assertEqual(locomotion["rma_history_steps"], 25)
+        self.assertTrue(locomotion["learned_parking"])
 
     def test_backward_compatible_reexports_resolve_to_canonical_symbols(self):
         from configs.experiment import load_config as legacy_load_config

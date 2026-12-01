@@ -63,6 +63,16 @@ uv run --locked python -m unittest discover -s tests -p "test_*.py" -v
 
 ## 主线训练流程（Sim2Real）
 
+### RMA 驻车实验
+
+RMA 配置继承 Stage 4 驻车训练。Actor 和原驻车估计器继续使用 5 帧观测，工况估计器使用 25 帧。Teacher 以仿真中的质量、质心、摩擦、阻尼倍率和延迟为输入，Student 只读取能在实车上构造的本体观测与动作历史。
+
+1. 用 `v02_rma_teacher.toml` 从已有的驻车 checkpoint 热启动 PPO。
+2. 用 `v02_rma_student.toml` 和 `--init-checkpoint` 加载 Teacher 的权重。固定策略，采集 Student 自己控制时的历史，并监督训练估计器。
+3. 可用 `v02_rma_finetune.toml` 从 Student 权重热启动，继续用估计出的工况训练 PPO。
+
+Student 和 finetune checkpoint 支持现有的 NumPy 导出到部署包。对比 `Loss/rma_latent_mae` 和常量基准 `Loss/rma_constant_latent_mae`，再用 `eval.parking_stability` 比较驻车。仿真通过后按实际腿高匹配的 500 Hz 实车数据验收。
+
 ### 本机训练与续训
 
 ```powershell

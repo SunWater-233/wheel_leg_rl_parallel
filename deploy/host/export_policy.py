@@ -677,6 +677,10 @@ def export_bundle(
 
     if loco.get("actor_true_forward_speed", False):
         raise ValueError("Cannot deploy a policy trained with privileged actor_true_forward_speed=True")
+    rma_mode = loco.get("rma_mode", "off")
+    if rma_mode == "teacher":
+        raise ValueError("The RMA teacher requires privileged factors. Export a student or finetune checkpoint.")
+    rma_history_steps = int(loco["rma_history_steps"]) if rma_mode != "off" else 0
 
     model_rel = run_info.get("model", "assets/wheel_leg_xml_V0.2/wheel_leg_ground.xml")
     xml_path = (model_xml_path or (TRAINING_DIR / model_rel)).resolve()
@@ -700,6 +704,12 @@ def export_bundle(
             if encoder_weights[0].shape[1] != input_dim or encoder_weights[-1].shape[0] != 1:
                 raise ValueError(f"Unexpected {name} input/output dimensions")
             encoders[name] = (encoder_weights, encoder_biases)
+    if rma_history_steps:
+        encoder_weights, encoder_biases = extract_actor_layers(state_dict, "rma_student")
+        if encoder_weights[0].shape[1] != single_obs_dim * rma_history_steps:
+            raise ValueError("RMA student history width does not match the checkpoint configuration")
+        expected_in_dim += encoder_weights[-1].shape[0]
+        encoders["rma_student"] = (encoder_weights, encoder_biases)
     actual_in_dim = int(weights[0].shape[1])
     actual_out_dim = int(weights[-1].shape[0])
     if actual_in_dim != expected_in_dim:
@@ -763,7 +773,7 @@ def export_bundle(
     np.savez(npz_path, **npz_payload)
 
     meta = {
-        "bundle_version": 2 if learned_parking else 1,
+        "bundle_version": 3 if rma_history_steps else (2 if learned_parking else 1),
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "checkpoint_path": str(checkpoint_path),
         "checkpoint_sha256": sha256(checkpoint_path.read_bytes()).hexdigest(),
@@ -781,6 +791,7 @@ def export_bundle(
             "actor_history_steps": history_steps,
             "actor_input_dim": expected_in_dim,
             "learned_parking": learned_parking,
+            "rma_history_steps": rma_history_steps,
             "action_dim": 6,
             "activation": activation,
             "hidden_dims": [int(w.shape[0]) for w in weights[:-1]],

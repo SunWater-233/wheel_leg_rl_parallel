@@ -15,6 +15,11 @@ def configure_eval_locomotion(locomotion: dict, batch: CheckpointBatch) -> None:
     locomotion["actor_true_forward_speed"] = batch.any_speed_input
     locomotion["actor_history_steps"] = batch.max_history_steps
     locomotion["learned_parking"] = any(cfg["task"]["locomotion"]["learned_parking"] for cfg, _ in batch.snapshots)
+    rma_settings = [cfg["task"]["locomotion"] for cfg, _ in batch.snapshots
+                    if cfg["task"]["locomotion"]["rma_mode"] != "off"]
+    if rma_settings:
+        locomotion["rma_mode"] = "student"
+        locomotion["rma_history_steps"] = max(cfg["rma_history_steps"] for cfg in rma_settings)
 
 
 def load_eval_policies(env, batch: CheckpointBatch, *, ppo_override: dict | None = None):
@@ -24,6 +29,7 @@ def load_eval_policies(env, batch: CheckpointBatch, *, ppo_override: dict | None
         batch.paths, batch.snapshots, batch.speed_inputs, batch.history_steps, strict=True
     ):
         ppo = cfg["ppo"] if ppo_override is None else ppo_override
+        locomotion = cfg["task"]["locomotion"]
         policies.append(
             build_inference_policy(
                 env,
@@ -31,7 +37,9 @@ def load_eval_policies(env, batch: CheckpointBatch, *, ppo_override: dict | None
                 path,
                 actor_true_forward_speed=use_speed,
                 actor_history_steps=steps,
-                learned_parking=cfg["task"]["locomotion"]["learned_parking"],
+                learned_parking=locomotion["learned_parking"],
+                rma_mode=locomotion["rma_mode"],
+                rma_history_steps=locomotion["rma_history_steps"],
             )
         )
     return policies

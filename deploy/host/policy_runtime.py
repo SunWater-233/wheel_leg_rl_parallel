@@ -198,7 +198,10 @@ class PolicyBundle:
         self.contract = self.meta["contract"]
         self.activation = str(self.contract["activation"]).lower()
         self.single_obs_dim = int(self.contract["single_obs_dim"])
-        self.history_steps = int(self.contract["actor_history_steps"])
+        actor_history_steps = int(self.contract["actor_history_steps"])
+        self.rma_history_steps = int(self.contract.get("rma_history_steps", 0))
+        self.history_steps = max(actor_history_steps, self.rma_history_steps)
+        self.actor_history_dim = self.single_obs_dim * actor_history_steps
         self.input_dim = int(self.contract["actor_input_dim"])
         self.learned_parking = bool(self.contract.get("learned_parking", False))
         self.history_dim = self.single_obs_dim * self.history_steps
@@ -228,13 +231,15 @@ class PolicyBundle:
             self.weights = [np.array(data[f"w_{i}"], dtype=np.float32) for i in range(n_layers)]
             self.biases = [np.array(data[f"b_{i}"], dtype=np.float32) for i in range(n_layers)]
             self.encoders = {}
-            if self.learned_parking:
-                for name in ("velocity_encoder", "position_encoder"):
-                    self.encoders[name] = [
-                        (np.array(data[f"{name}_w_{i}"], dtype=np.float32),
-                         np.array(data[f"{name}_b_{i}"], dtype=np.float32))
-                        for i in range(int(data[f"{name}_layers"]))
-                    ]
+            encoder_names = ["velocity_encoder", "position_encoder"] if self.learned_parking else []
+            if self.rma_history_steps:
+                encoder_names.append("rma_student")
+            for name in encoder_names:
+                self.encoders[name] = [
+                    (np.array(data[f"{name}_w_{i}"], dtype=np.float32),
+                     np.array(data[f"{name}_b_{i}"], dtype=np.float32))
+                    for i in range(int(data[f"{name}_layers"]))
+                ]
             self.pose_heights = np.array(data["pose_heights"], dtype=np.float64)
             self.nominal_legs_unified = np.array(data["nominal_legs_unified"], dtype=np.float64)
             self.leg_bias_unified = np.array(data["leg_bias_unified"], dtype=np.float64)
@@ -333,7 +338,8 @@ class PolicyBundle:
         return values
 
     def forward(self, obs_vec: np.ndarray, parking_context: np.ndarray | None = None) -> np.ndarray:
-        x = np.asarray(obs_vec, dtype=np.float32).reshape(self.history_dim)
+        history = np.asarray(obs_vec, dtype=np.float32).reshape(self.history_dim)
+        x = history[:self.actor_history_dim]
         if self.learned_parking:
             if parking_context is None:
                 parking_context = np.zeros(CONTEXT_WIDTH, dtype=np.float32)
@@ -341,6 +347,9 @@ class PolicyBundle:
             speed = np.clip(self._encode("velocity_encoder", x), -6.0, 6.0)
             position = np.clip(self._encode("position_encoder", parking_context[:-1]), -3.5, 3.5)
             x = np.concatenate((x, speed, position * valid, valid))
+        if self.rma_history_steps:
+            rma_history = history[:self.single_obs_dim * self.rma_history_steps]
+            x = np.concatenate((x, np.tanh(self._encode("rma_student", rma_history))))
         if self.norm_mean is not None and self.norm_std is not None:
             x = (x - self.norm_mean) / (self.norm_std + np.float32(self.norm_eps))
         if self._torch_net is not None:

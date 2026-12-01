@@ -397,6 +397,13 @@ def validate_settings(settings):
         not locomotion["enabled"] or history_steps < 2 or locomotion["actor_true_forward_speed"]
     ):
         raise ValueError("Learned parking requires locomotion history and deployable actor observations")
+    rma_mode = locomotion["rma_mode"]
+    if rma_mode not in {"off", "teacher", "student", "finetune"}:
+        raise ValueError("rma_mode must be off, teacher, student or finetune")
+    if not 2 <= locomotion["rma_history_steps"] <= 50:
+        raise ValueError("rma_history_steps must be in [2, 50]")
+    if rma_mode != "off" and not (locomotion["learned_parking"] and task["domain_randomization"]["enabled"]):
+        raise ValueError("RMA requires learned parking and domain randomization")
     heading_hold = locomotion["heading_hold"]
     if heading_hold["enabled"] and not locomotion["enabled"]:
         raise ValueError("Heading hold requires enabled locomotion")

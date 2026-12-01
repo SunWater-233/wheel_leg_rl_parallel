@@ -1,0 +1,4 @@
+extends = "v02_rma_teacher.toml"
+
+[task.locomotion]
+rma_mode = "finetune"

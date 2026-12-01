@@ -153,9 +153,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
 
     def _initialize_task(self):
         settings = self.cfg["locomotion"]
+        self.rma_mode = settings["rma_mode"]
         randomization = self.cfg.get("domain_randomization", {})
         if randomization.get("enabled"):
             randomize_dynamics(self, randomization)
+        elif self.rma_mode != "off":
+            self.rma_dynamics = self.commands.new_zeros((self.num_envs, 5))
 
         self._init_height_and_poses(settings)
         self._init_command_state(settings)
@@ -265,6 +268,7 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.observation_noise = None
         self.actor_true_forward_speed = settings["actor_true_forward_speed"]
         self.actor_history_steps = settings["actor_history_steps"]
+        self.rma_history_steps = settings["rma_history_steps"] if self.rma_mode != "off" else 0
         self.learned_parking = settings.get("learned_parking", False)
         if self.learned_parking:
             self.parking_reference = ParkingReference(torch, self.commands.new_zeros((self.num_envs, 7)))
@@ -272,9 +276,10 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             self.parking_position = torch.zeros_like(self.commands[:, :2])
             self.parking_target = torch.zeros_like(self.commands[:, :2])
         self.policy_obs_dim = 28
-        if self.actor_history_steps > 1:
+        history_steps = max(self.actor_history_steps, self.rma_history_steps)
+        if history_steps > 1:
             self.policy_history = self.commands.new_zeros((
-                self.num_envs, self.actor_history_steps - 1, self.policy_obs_dim,
+                self.num_envs, history_steps - 1, self.policy_obs_dim,
             ))
             self.last_policy_obs = self.commands.new_zeros((self.num_envs, self.policy_obs_dim))
             self.history_needs_fill = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)

@@ -35,7 +35,7 @@ def add_actor_history_inputs(module, state, prefix, *_):
 
 
 def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=False, initialize_actor_history=False,
-                    initialize_parking=False):
+                    initialize_parking=False, initialize_rma=False):
     def add_critic_inputs(module, state, prefix, *_):
         name = f"{prefix}critic.0.weight"
         old = state.get(name)
@@ -64,6 +64,20 @@ def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=Fals
                 state[f"{prefix}{key}"] = value
         print("Initialized parking encoders and zero-weight actor inputs", flush=True)
 
+    def initialize_rma_from_parking(module, state, prefix, *_):
+        from rl.rma_policy import LATENT_WIDTH
+
+        name = f"{prefix}actor.0.weight"
+        old = state.get(name)
+        shape = module.actor[0].weight.shape
+        if old is None or old.shape != (shape[0], shape[1] - LATENT_WIDTH):
+            return
+        state[name] = torch.nn.functional.pad(old, (0, LATENT_WIDTH))
+        for key, value in module.state_dict().items():
+            if key.startswith(("rma_teacher.", "rma_student.")):
+                state[f"{prefix}{key}"] = value
+        print("Initialized RMA encoders and zero-weight actor context inputs", flush=True)
+
     with ExitStack() as stack:
         if initialize_actor_speed:
             stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(add_actor_speed_input))
@@ -75,6 +89,10 @@ def load_checkpoint(runner, path, *, load_optimizer, initialize_actor_speed=Fals
             if load_optimizer:
                 raise ValueError("Use --init-checkpoint to add parking inputs to an existing actor")
             stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(initialize_parking_from_actor))
+        if initialize_rma:
+            if load_optimizer:
+                raise ValueError("Use --init-checkpoint to add RMA to an existing actor")
+            stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(initialize_rma_from_parking))
         if isinstance(runner.env, WheelLegLocomotionEnv) and runner.env.critic_scan_offsets is not None:
             stack.enter_context(runner.alg.policy.register_load_state_dict_pre_hook(add_critic_inputs))
         info = runner.load(str(path), load_optimizer=load_optimizer, map_location=str(runner.env.device)) or {}
@@ -134,7 +152,7 @@ def load_checkpoint_snapshots(checkpoints, *, require_same_model=False):
 
 
 def build_inference_policy(env, ppo, checkpoint, *, actor_true_forward_speed=False, actor_history_steps=1,
-                           learned_parking=None):
+                           learned_parking=None, rma_mode=None, rma_history_steps=None):
     if learned_parking is None:
         learned_parking = getattr(env, "learned_parking", False)
     cfg = runner_config(
@@ -143,10 +161,18 @@ def build_inference_policy(env, ppo, checkpoint, *, actor_true_forward_speed=Fal
         actor_history_steps=actor_history_steps,
     )
     runner_class = OnPolicyRunner
-    if learned_parking:
+    if rma_mode is None:
+        rma_mode = getattr(env, "rma_mode", "off")
+    options = {}
+    if rma_mode != "off":
+        from rl.rma_policy import RmaRunner
+
+        runner_class = RmaRunner
+        options = {"mode": rma_mode, "history_steps": rma_history_steps}
+    elif learned_parking:
         from rl.parking_policy import ParkingRunner
 
         runner_class = ParkingRunner
-    runner = runner_class(env, cfg, device=str(env.device))
+    runner = runner_class(env, cfg, device=str(env.device), **options)
     load_checkpoint(runner, checkpoint, load_optimizer=False)
     return runner.get_inference_policy(device=env.device)

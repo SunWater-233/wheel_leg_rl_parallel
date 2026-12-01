@@ -14,8 +14,15 @@ def train(env, options, output, settings, live_view=None):
     actor_speed = getattr(env, "actor_true_forward_speed", False)
     history_steps = getattr(env, "actor_history_steps", 1)
     learned_parking = getattr(env, "learned_parking", False)
+    rma_mode = getattr(env, "rma_mode", "off")
     runner_class = RobotRunner
-    if learned_parking:
+    if rma_mode != "off":
+        from rl.rma_policy import RmaRunner
+
+        if rma_mode != "teacher" and options.init_checkpoint is None and options.resume is None:
+            raise ValueError("RMA student and finetune require an RMA checkpoint")
+        runner_class = RmaRunner
+    elif learned_parking:
         from rl.parking_policy import ParkingRunner
 
         runner_class = ParkingRunner
@@ -40,6 +47,7 @@ def train(env, options, output, settings, live_view=None):
             initialize_actor_speed=actor_speed,
             initialize_actor_history=history_steps > 1 and not learned_parking,
             initialize_parking=learned_parking,
+            initialize_rma=rma_mode == "teacher",
         )
         runner.current_learning_iteration = 0
         min_std = settings["ppo"].get("init_checkpoint_min_std", 0.0)

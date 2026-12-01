@@ -78,6 +78,31 @@ uv run --locked main.py train --resume outputs/v02_sim2real_stage2/model_500.pt 
 
 配置文件支持 `extends = "base_name.toml"` 继承同目录或 `training/` 相对路径的父配置，只需写差异项；每次训练仍会将展平后的完整配置写入 `outputs/<run>/run_config.json`，保证部署导出与复现兼容。
 
+### 用 LQR+LESO 实测结果微调驻车
+
+`v02_sim2real_stage4_park_leso.toml` 从部署过的 yaw damping `model_80.pt` 热启动。平地的固定腿高驻车比例为 35%，剩余平地回合中有 30% 练习短推和松杆，松杆停留 6–12 s。驻稳且双轮着地、腿高指令稳定时增加以 7 Hz 为中心的俯仰角速度代价，保留原来的转向和平地以外场景。动作接口仍为 50 Hz 腿关节位置与轮速目标。CDC 记录的反馈力矩用作响应参考，无法直接监督这六个动作。
+
+```powershell
+$deployed = "outputs/manager/runs/992fe9139cb8/artifacts/model_80.pt"
+$run = "outputs/v02_s4_park_leso"
+uv run --locked main.py train --config configs/v02_sim2real_stage4_park_leso.toml --init-checkpoint $deployed --num-envs 512 --iterations 80 --output $run
+```
+
+从每 10 轮保存的 checkpoint 中筛选，和部署版在标称及上限延迟下比较平地静止、双向短推、12 N 扰动恢复，再复查双向原地回转和下阶制动。
+
+```powershell
+$candidate = "$run/model_79.pt"
+uv run --locked python -m eval.parking_stability $deployed $candidate --timing-profile nominal --output "$run/parking_nominal.csv"
+uv run --locked python -m eval.parking_stability $deployed $candidate --timing-profile upper --output "$run/parking_upper.csv"
+uv run --locked python -m eval.yaw_stability $deployed $candidate --timing-profile hw20ms --output "$run/yaw_hw20ms.csv"
+```
+
+实车对照使用无故障常规模式、近零速指令和 0.20 m 腿高指令。每次松杆后等待 1 s，再取 4 s。首轮候选门槛为俯仰角速度全带 RMS ≤ 0.030 rad/s、6–8 Hz RMS ≤ 0.015 rad/s、20–25 Hz RMS ≤ 0.006 rad/s。用地面标记复查位置漂移，并检查回转跟踪。两份原始日志的左右实测腿长各差约 2 cm，复测时记录实际腿长，腿高校准单独验证。仿真指标用于候选排序，门槛以 500 Hz 实车采样为准。
+
+```powershell
+uv run --locked python -m eval.hardware_parking ../deploy/wheel_leg_deploy/Tools/Data/lqr_sa_down.csv --rl-observations ../deploy/host/logs/20261130_124957_s4r200_g100_flat_yaw_dump/obs_500hz.npz
+```
+
 ### Colab 远程训练与本机监控（`colab_train.*`）
 
 通过 WSL `google-colab-cli` 封装 GPU 申请、本地未提交改动覆盖、权重上传、`uv sync`、单元测试、`tmux` 后台训练与防 HTTP 429 自动重连端口转发（脚本位于 [scripts/colab_train.cmd](scripts/colab_train.cmd)，`tools/colab_train.cmd` 保留兼容转发）：

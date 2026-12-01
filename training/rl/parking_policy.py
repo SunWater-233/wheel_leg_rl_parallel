@@ -47,6 +47,8 @@ class ParkingPPO(PPO):
         for _ in range(updates):
             indices = torch.randint(samples, (min(samples, 4096),), device=self.device)
             batch = observations[indices]
+            if self.symmetry is not None and self.symmetry.get("data_augmentation_func") is not None:
+                batch, _ = self.symmetry["data_augmentation_func"](obs=batch, actions=None, env=None)
             target = batch["parking_target"]
             context = batch["parking_context"]
             velocity, position = self.policy.longitudinal_estimates(self.policy.sensor_history(batch), context)

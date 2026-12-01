@@ -1,10 +1,11 @@
+import math
 import unittest
 
 import torch
 
 from configs.experiment import TRAINING_DIR, load_config
 from tasks.commands.special_mode import SpecialModeUniformVelocityCommand
-from tasks.rewards.scut_rough import BrakingPitchCost, FlatStartStopCost
+from tasks.rewards.scut_rough import BrakingPitchCost, FlatStartStopCost, ParkingPitchBandCost
 
 
 class Sim2RealStage4Test(unittest.TestCase):
@@ -54,6 +55,30 @@ class Sim2RealStage4Test(unittest.TestCase):
         self.assertTrue((after_landing > 0).all())
         cost.reset(torch.arange(2))
         torch.testing.assert_close(cost(origin, zero, zero, zero, zero, active, inactive, active), zero)
+
+    def test_parking_band_cost_resolves_pitch_resonance_and_resets_on_exit(self):
+        cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_park_leso.toml")
+        park = cfg["task"]["scut_rough_reward"]["flat_start_stop"]
+        dt = 0.02
+        cost = ParkingPitchBandCost(torch.zeros((4, 3)), dt, park["park_pitch_band_weight"],
+                                    park["park_pitch_band_scale"])
+        frequency = torch.tensor([0.0, 2.0, 7.0, 23.0])
+        gate = torch.ones(4)
+        values = torch.stack([
+            cost(0.04 * (2.0 * math.pi * frequency * tick * dt + 0.3).sin(), gate)
+            for tick in range(250)
+        ])
+        mean = values[50:].mean(dim=0)
+        self.assertLess(mean[0], 1e-9)
+        self.assertGreater(mean[2], 5.0 * mean[1])
+        self.assertGreater(mean[2], 5.0 * mean[3])
+
+        stopped = cost(torch.full((4,), 0.2), torch.zeros(4))
+        torch.testing.assert_close(stopped, torch.zeros(4))
+        torch.testing.assert_close(cost(torch.full((4,), -0.1), gate), torch.zeros(4))
+        cost.reset(torch.tensor([1]))
+        self.assertFalse(cost.active[1])
+        self.assertTrue(cost.active[0])
 
     def test_stepdown_brake_config_and_recontact_trigger(self):
         cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_stepdown_brake.toml")

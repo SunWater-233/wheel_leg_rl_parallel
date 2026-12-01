@@ -1,0 +1,32 @@
+extends = "v02_sim2real_stage4_park_estimator.toml"
+
+# Warm-start from C/model_199.pt to eliminate 25 Hz Nyquist wheel/pitch oscillation
+# observed during yaw rotation on hardware (log 20261130_121111_s4r200_g100_fla_parkt):
+#   - Hardware wheel response lag SysID = 20.0 ms (10 x 2 ms physics steps)
+#   - Global wheel curvature raised (0.014 -> 0.042) so 25 Hz ping-pong is penalized during turns too
+#   - Estimator symmetry augmentation enabled in ParkingPPO._update_estimator + mirror_loss_coeff = 1.5
+
+[task.locomotion]
+wheel_target_delay_steps_range = [8, 13]
+leg_target_delay_steps = [5, 11]
+leg_target_lpf_tau_s = [0.004, 0.014]
+
+[task.scut_rough_reward.motion]
+action_delta_weight = 0.024
+leg_action_curvature_weight = 0.048
+wheel_action_curvature_weight = 0.042
+
+[ppo]
+save_interval = 20
+max_action_std = 0.10
+init_checkpoint_min_std = 0.06
+
+[ppo.algorithm]
+learning_rate = 2.5e-5
+schedule = "fixed"
+clip_param = 0.12
+entropy_coef = 0.001
+num_learning_epochs = 4
+
+[ppo.algorithm.symmetry]
+mirror_loss_coeff = 1.5

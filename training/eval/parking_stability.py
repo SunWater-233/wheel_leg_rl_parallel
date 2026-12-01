@@ -12,6 +12,7 @@ from scipy.signal import welch
 
 from configs.schema import TRAINING_DIR
 from eval.harness import configure_eval_locomotion, load_eval_batch, load_eval_policies
+from eval.hardware_parking import WINDOW_SECONDS, parking_signal_metrics
 from tasks.locomotion_env import WheelLegLocomotionEnv
 
 
@@ -102,10 +103,17 @@ def compare(args):
     # Allow braking and start-up transients to subside before scoring parked oscillation.
     reference = round((APPROACH_S + 1.0) / dt) - 1
     clean_window = slice(round((APPROACH_S + 3.0) / dt), round((APPROACH_S + 9.0) / dt))
+    matched_window = slice(clean_window.start, clean_window.start + round(WINDOW_SECONDS / dt))
     push_end = round((APPROACH_S + PUSH_AT_S + PUSH_DURATION_S) / dt)
+    recovery_window = slice(push_end, push_end + round(WINDOW_SECONDS / dt))
     for index, ((checkpoint, (speed, force)), fall) in enumerate(zip(trials, failed.tolist(), strict=True)):
         position, velocity, wheels, pitch_rate = trace[:, index].T
         delta = position - position[reference]
+        matched_metrics = parking_signal_metrics(pitch_rate[matched_window], wheels[matched_window], dt)
+        recovery_pitch_band = None
+        if force != 0.0 and not fall:
+            recovery_metrics = parking_signal_metrics(pitch_rate[recovery_window], wheels[recovery_window], dt)
+            recovery_pitch_band = recovery_metrics["pitch_rate_4s_6_8hz_rms_rad_s"]
         rows.append({
             "checkpoint": str(checkpoint),
             "timing_profile": args.timing_profile,
@@ -117,6 +125,8 @@ def compare(args):
             "wheel_6_8hz_rms_m_s": None if fall else band_rms(wheels[clean_window], dt),
             "pitch_rate_6_8hz_rms_rad_s": None if fall else band_rms(pitch_rate[clean_window], dt),
             "push_recovery_s": None if fall or force == 0.0 else recovery_time(delta, velocity, push_end, dt),
+            "push_pitch_rate_4s_6_8hz_rms_rad_s": recovery_pitch_band,
+            **{name: None if fall else value for name, value in matched_metrics.items()},
         })
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", newline="", encoding="utf-8") as output:

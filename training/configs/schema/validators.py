@@ -70,7 +70,7 @@ def validate_scut_reward(reward):
         },
         "braking": {"pitch_rate_scale", "recovery_pitch_scale", "recovery_speed_scale", "distance_scale"},
         "flat_start_stop": {"launch_reverse_scale", "launch_window_seconds", "park_position_scale",
-                            "park_pitch_rate_scale", "park_entry_speed"},
+                            "park_pitch_rate_scale", "park_pitch_band_scale", "park_entry_speed"},
         "airborne": {"wheel_torque_scale", "wheel_speed_scale", "centering_width"},
     }
     for section, settings in reward.items():

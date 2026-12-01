@@ -51,6 +51,32 @@ class LearnedParkingTests(unittest.TestCase):
         torch.testing.assert_close(mirror["parking_context"][1], context[0, [1, 0, 3, 2, 5, 4, 6, 7]])
         torch.testing.assert_close(mirror["parking_target"][1], obs["parking_target"][0])
 
+    def test_estimator_update_uses_symmetry_augmentation(self):
+        from rl.parking_policy import ParkingPPO
+
+        obs = TensorDict({
+            "policy": torch.randn((4, 28)),
+            "policy_history": torch.randn((4, 112)),
+            "critic": torch.randn((4, 31)),
+            "parking_context": torch.cat((torch.randn((4, 7)), torch.ones((4, 1))), dim=-1),
+            "parking_target": torch.cat((torch.randn((4, 2)) * 0.2, torch.ones((4, 1))), dim=-1),
+        }, batch_size=[4])
+        policy = ParkingActorCritic(obs, {"policy": ["policy", "policy_history"], "critic": ["critic"]}, 6)
+        calls = []
+
+        def tracked_mirror(obs=None, actions=None, env=None):
+            calls.append(obs.batch_size[0])
+            return mirror_locomotion_data(obs=obs, actions=actions, env=env)
+
+        ppo = ParkingPPO(
+            policy,
+            device="cpu",
+            symmetry_cfg={"use_data_augmentation": True, "data_augmentation_func": tracked_mirror},
+        )
+        metrics = ppo._update_estimator(obs, 2)
+        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(metrics["parking_near_zero_speed_mae_m_s"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

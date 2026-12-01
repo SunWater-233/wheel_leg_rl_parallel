@@ -1,5 +1,7 @@
 """SCUT Wheelbipe V14 Rough-v1 rewards for the Genesis robots."""
 
+from math import cos, sin, tau
+
 import torch
 from genesis.utils.geom import inv_transform_by_quat
 from torch.nn.functional import smooth_l1_loss
@@ -133,6 +135,38 @@ class FlatStartStopCost:
         return grounded * (early_launch * launch_cost + self.parked * park_cost)
 
 
+class ParkingPitchBandCost:
+    """Penalize the hardware parking resonance with a causal, unity-gain 7 Hz bandpass."""
+
+    def __init__(self, commands, dt, weight, scale):
+        phase = tau * 7.0 * dt
+        alpha = sin(phase) / (2.0 * 1.75)  # Q = 1.75 covers the observed 6–8 Hz band.
+        self.b0 = alpha / (1.0 + alpha)
+        self.a1 = -2.0 * cos(phase) / (1.0 + alpha)
+        self.a2 = (1.0 - alpha) / (1.0 + alpha)
+        self.z1 = torch.zeros_like(commands[:, 0])
+        self.z2 = torch.zeros_like(self.z1)
+        self.active = torch.zeros_like(self.z1, dtype=torch.bool)
+        self.weight = weight
+        self.scale = scale
+
+    def reset(self, ids):
+        self.z1[ids] = 0.0
+        self.z2[ids] = 0.0
+        self.active[ids] = False
+
+    def __call__(self, pitch_rate, gate):
+        active = gate > 0.0
+        # Initialize the filter at the steady response to the entry sample.
+        # A constant rate on entry should produce zero band energy.
+        drive = self.b0 * pitch_rate
+        filtered = torch.where(self.active & active, drive + self.z1, 0.0)
+        self.z1.copy_(torch.where(self.active & active, self.z2 - self.a1 * filtered, -drive))
+        self.z2.copy_(-drive - self.a2 * filtered)
+        self.active.copy_(active)
+        return self.weight * gate * smooth_l1_loss(filtered / self.scale, torch.zeros_like(filtered), reduction="none")
+
+
 class ScutRoughReward:
     def __init__(self, env, *, airborne_minimum_height=None):
         self.env = env
@@ -140,8 +174,15 @@ class ScutRoughReward:
         braking = self.settings["braking"]
         self.braking_cost = BrakingPitchCost(env.commands, braking, env.control_dt) if braking["enabled"] else None
         flat = self.settings["flat_start_stop"]
-        enabled = any(flat[key] for key in ("launch_reverse_weight", "park_position_weight", "park_pitch_rate_weight"))
+        enabled = any(flat[key] for key in (
+            "launch_reverse_weight", "park_position_weight", "park_pitch_rate_weight", "park_pitch_band_weight",
+        ))
         self.flat_start_stop_cost = FlatStartStopCost(env.commands, flat, env.control_dt) if enabled else None
+        self.park_pitch_band_cost = None
+        if flat["park_pitch_band_weight"]:
+            self.park_pitch_band_cost = ParkingPitchBandCost(
+                env.commands, env.control_dt, flat["park_pitch_band_weight"], flat["park_pitch_band_scale"],
+            )
         self.previous_actions = torch.zeros_like(env.last_actions)
         self.previous_joint_velocity = torch.zeros_like(env.last_actions)
         self.nonwheel_links = [i for i in range(env.robot.n_links) if i not in env.wheel_links]
@@ -166,6 +207,8 @@ class ScutRoughReward:
             self.braking_cost.reset(ids)
         if self.flat_start_stop_cost is not None:
             self.flat_start_stop_cost.reset(ids)
+        if self.park_pitch_band_cost is not None:
+            self.park_pitch_band_cost.reset(ids)
         self.previous_actions[ids] = 0.0
         self.previous_joint_velocity[ids] = 0.0
         if self.minimum_body_clearance is not None:
@@ -308,7 +351,7 @@ class ScutRoughReward:
         park_gate = None
         park = self.settings["flat_start_stop"]
         if self.flat_start_stop_cost is not None and (
-            park["park_leg_curvature_weight"] or park["park_wheel_curvature_weight"]
+            park["park_leg_curvature_weight"] or park["park_wheel_curvature_weight"] or self.park_pitch_band_cost is not None
         ):
             goal_forward, goal_yaw = env.goals[:, :2].unbind(dim=1)
             parked = (
@@ -322,6 +365,9 @@ class ScutRoughReward:
             pitch_gate = (1.0 - ang_vel[:, 1].abs() / 0.8).clamp(0.0, 1.0)
             park_gate = parked * speed_gate * pitch_gate
         motion_cost = self._motion_cost(actions, joint_velocity, wheels, quat, park_gate)
+        if self.park_pitch_band_cost is not None:
+            fixed_height_gate = park_gate * (env.height_rate.abs() <= 0.02)
+            motion_cost += self.park_pitch_band_cost(ang_vel[:, 1], fixed_height_gate)
         forward_error = forward_target - measured_forward
         yaw_error = yaw_target - ang_vel[:, 2]
         height_error = env.body_clearance - (env.commands[:, 2] + env.body_height_offset)

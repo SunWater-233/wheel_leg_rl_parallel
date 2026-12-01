@@ -4,6 +4,7 @@ import torch
 from tensordict import TensorDict
 
 from rl.rma_policy import LATENT_WIDTH, RmaActorCritic, RmaPPO
+from rl.runner import RobotRunner
 from rl.symmetry import mirror_locomotion_data, mirror_policy_history
 
 
@@ -37,8 +38,14 @@ class RmaTests(unittest.TestCase):
         groups = {"policy": ["policy", "policy_history"], "critic": ["critic"]}
         policy = RmaActorCritic(obs, groups, 6, mode="student", history_steps=25)
         ppo = RmaPPO(policy, device="cpu")
+        runner = RobotRunner.__new__(RobotRunner)
+        runner.alg = ppo
+        runner.limit_exploration(0.08)
+        with torch.inference_mode():
+            policy.act(obs)
         before = {name: p.detach().clone() for name, p in policy.named_parameters()}
         metrics = ppo._train_adapter(obs, updates=1)
+        torch.testing.assert_close(policy.action_std.mean(), torch.tensor(0.08))
         self.assertGreater(metrics["rma_latent_mae"], 0.0)
         changed = [name for name, p in policy.named_parameters() if not torch.equal(before[name], p)]
         self.assertTrue(changed)

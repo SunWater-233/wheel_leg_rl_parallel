@@ -21,11 +21,15 @@ class RobotRunner(OnPolicyRunner):
             raise ValueError("ppo.max_action_std requires a per-action standard deviation parameter")
 
         @torch.no_grad()
-        def clamp_std(*_):
+        def clamp_std():
             std.clamp_(min=1e-6, max=maximum)
 
+        def clamp_updated_std(*_):
+            if std.grad is not None:
+                clamp_std()
+
         clamp_std()
-        self.alg.optimizer.register_step_post_hook(clamp_std)
+        self.alg.optimizer.register_step_post_hook(clamp_updated_std)
         self.capped_action_std = std
         print(f"Per-action exploration std capped at {maximum:g}", flush=True)
 

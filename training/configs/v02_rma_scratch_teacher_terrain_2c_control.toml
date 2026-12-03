@@ -1,0 +1,8 @@
+extends = "v02_rma_scratch_teacher_terrain_p2.toml"
+
+[ppo]
+save_interval = 25
+
+[ppo.algorithm]
+learning_rate = 5e-5
+schedule = "fixed"

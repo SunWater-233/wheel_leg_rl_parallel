@@ -1,0 +1,61 @@
+extends = "v02_sim2real_stage1_flat.toml"
+
+# First train the Teacher from random weights on flat ground with enough exploration
+# and active-driving ratio to escape the standing-still local optimum while learning parking.
+[task]
+forward_command = [-2.0, 2.0]
+yaw_command = [-4.5, 4.5]
+
+[task.locomotion]
+learned_parking = true
+rma_mode = "teacher"
+rma_history_steps = 25
+height_lowering_schedule = [[0, 0.26], [100, 0.22], [220, 0.19], [340, 0.17]]
+stationary_episode_fraction = 0.08
+stationary_use_nominal_height = true
+
+[task.locomotion.special_mode_commands]
+rel_standing_envs = 0.10
+normal_forward_range = [-2.0, 2.0]
+normal_yaw_range = [-4.5, 4.5]
+modes = []
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.15
+speed_range = [0.40, 2.0]
+stop_seconds = [2.5, 5.0]
+
+[task.locomotion.low_recovery]
+flat_episode_fraction = 0.0
+
+[task.locomotion.events]
+enabled = false
+
+[task.domain_randomization]
+nominal_probability = 0.30
+body_mass_scale = [0.90, 1.10]
+contact_friction = [0.65, 0.80, 0.95, 1.15]
+
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 0.15
+park_pitch_rate_weight = 0.06
+
+[ppo]
+save_interval = 50
+max_action_std = 0.0
+
+[ppo.rma]
+teacher_lr_scale = 1.0
+teacher_context_lr_scale = 1.0
+
+[ppo.policy]
+init_noise_std = 0.8
+
+[ppo.algorithm]
+entropy_coef = 0.004
+
+[ppo.algorithm.symmetry]
+enabled = true
+use_data_augmentation = true
+use_mirror_loss = true
+mirror_loss_coeff = 1.0

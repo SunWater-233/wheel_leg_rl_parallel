@@ -1,0 +1,62 @@
+extends = "v02_rma_scratch_finetune_joint.toml"
+
+# Stage 4 Round 3 (from stage4_joint_20261203/model_10.pt):
+# General leg-length & roll disturbance rejection + stationary anti-push:
+# - Un-choke leg transient smoothness (curvature/delta/vel/torque) so active leg stiffness
+#   is strictly rewarded while keeping wheel_action_curvature (0.042) & calm park smoothing (0.045) intact.
+# - Use fixed 3.0e-5 LR (no adaptive LR runaway) and safe obstacle wrenches so bars/stairs/parking stay intact.
+# - Use broadband 0.06-0.45s flat-ground vertical/roll disturbances with ZERO pulse-window-only reward.
+
+[task.locomotion.terrain_curriculum]
+enabled = false
+
+[task.locomotion.events]
+push_interval_seconds = [4.5, 8.0]
+push_vel_xy = 0.30
+push_ang_vel_xy = 0.75
+external_force_xyz = [10.0, 10.0, 12.0]
+external_torque_xyz = [2.5, 1.2, 0.8]
+
+[task.locomotion.events.leg_roll_impact]
+enabled = true
+interval_seconds = [1.8, 3.6]
+duration_seconds = [0.06, 0.45]
+recovery_seconds = 0.45
+force_n = [60.0, 240.0]
+roll_torque_nm = [8.0, 36.0]
+ramp_updates = 10
+mean_height_weight = 0.0
+loaded_leg_weight = 0.0
+roll_weight = 0.0
+
+[task.scut_rough_reward.tracking]
+height_reward_weight = 2.0
+height_error_scale = 24.0
+flat_leg_drop_scale = 0.020
+flat_leg_drop_weight = 4.0
+flat_roll_error_weight = 1.0
+flat_roll_rate_weight = 0.30
+flat_precision_yaw_weight = 0.60
+
+[task.scut_rough_reward.motion]
+action_delta_weight = 0.004
+leg_action_curvature_weight = 0.005
+leg_velocity_weight = 0.001
+
+[task.scut_rough_reward.regularization]
+torque_weight = 1.5e-5
+
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 0.85
+
+[ppo]
+save_interval = 10
+max_action_std = 0.12
+init_checkpoint_min_std = 0.08
+
+[ppo.algorithm]
+learning_rate = 3.0e-5
+schedule = "fixed"
+clip_param = 0.12
+entropy_coef = 0.0012
+num_learning_epochs = 4

@@ -64,6 +64,7 @@ from tasks.recovery import (
     sample_recovery_starts,
 )
 from tasks.rewards.scut_rough import ScutRoughReward
+from tasks.terrains.course_curriculum import DirectionalCourseCurriculum
 from tasks.terrains import (
     SCUT_GROUND_SINGLE_SIDE_SURFACES,
     TERRAIN_LANES,
@@ -296,6 +297,15 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             (2, self.num_envs), dtype=self.episode_length_buf.dtype, device=self.device
         )
         self.surface, self.terrain_variant = self.terrain_selection.unbind()
+        if self.rma_mode == "finetune":
+            recovery_surfaces = {
+                "rough", "rough_slope", "stairs", "inv_stairs_high", "bars", "staggered_bars",
+                *SCUT_GROUND_SINGLE_SIDE_SURFACES,
+            }
+            surfaces = self.lanes.surfaces if self.lanes is not None else ("flat",)
+            self.rma_recovery_surfaces = torch.tensor(
+                [surface in recovery_surfaces for surface in surfaces], device=self.device, dtype=torch.bool,
+            )
         self.terrain_traversal = settings["terrain_traversal"]
         self.terrain_forward_limit = settings["terrain_forward_limit"]
         if self.terrain_traversal:
@@ -388,11 +398,25 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.terrain_cmd_cfg = settings.get("terrain_commands", {"enabled": False})
         self.terrain_commands_enabled = bool(self.terrain_cmd_cfg.get("enabled", False))
         self.terrain_spinning = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.straight_bar_episode = None
+        self.straight_bar_fraction = self.terrain_cmd_cfg.get("straight_bar_fraction", 0.0)
+        if self.straight_bar_fraction:
+            self.straight_bar_episode = torch.zeros_like(self.terrain_spinning)
+            self.straight_bar_height = torch.zeros_like(self.command_time)
+            self.bar_height_levels = self.commands.new_tensor(self.terrain_cmd_cfg["straight_bar_heights"])
+        self.low_stair_episode = None
+        self.low_stair_fraction = self.terrain_cmd_cfg.get("low_stair_fraction", 0.0)
+        if self.low_stair_fraction:
+            self.low_stair_episode = torch.zeros_like(self.terrain_spinning)
+            self.low_stair_surfaces = self.surface.new_tensor(
+                [name in ("stairs", "inv_stairs_high") for name in self.lanes.surfaces], dtype=torch.bool
+            )
 
         curriculum_cfg = settings.get("terrain_curriculum", {"enabled": False})
         self.terrain_curriculum_enabled = (
             bool(curriculum_cfg.get("enabled", False)) and self.lanes is not None and self.lanes.variants >= 2
         )
+        self.directional_curriculum = None
         if self.terrain_curriculum_enabled:
             self.curriculum_promote_distance = curriculum_cfg["promote_distance"]
             self.curriculum_demote_distance = curriculum_cfg["demote_distance"]
@@ -401,6 +425,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
                 (torch.rand(self.num_envs, device=self.device) < 0.30).long().clamp_max(self.lanes.variants - 1)
             )
             self.terrain_maxed = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            if curriculum_cfg.get("per_surface_direction", False):
+                self.directional_curriculum = DirectionalCourseCurriculum(self, settings)
 
     # ---- Stance & curriculum ----
 
@@ -442,7 +468,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         return sample_heights(self, count)
 
     def _sample_heights_for_envs(self, ids):
-        return sample_heights_for_envs(self, ids)
+        sampled = sample_heights_for_envs(self, ids)
+        if getattr(self, "straight_bar_episode", None) is not None:
+            sampled = torch.where(self.straight_bar_episode[ids], self.straight_bar_height[ids], sampled)
+        if getattr(self, "low_stair_episode", None) is not None:
+            sampled = torch.where(self.low_stair_episode[ids], 0.18, sampled)
+        return sampled
 
     def _sample_special_mode_goals(self, ids):
         episode_time = self.episode_length_buf.float() * self.control_dt
@@ -499,6 +530,22 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if self.lanes is not None:
             variant, jitter = self._select_reset_lanes(ids, scut_course)
             self.terrain_variant[ids] = variant
+        if self.straight_bar_episode is not None:
+            if self.auto_commands:
+                straight = torch.rand(ids.numel(), device=self.device) < self.straight_bar_fraction
+                self.straight_bar_episode[ids] = straight & (self.surface[ids] == self.bar_surface)
+                height_index = torch.randint(self.bar_height_levels.numel(), (ids.numel(),), device=self.device)
+                self.straight_bar_height[ids] = self.bar_height_levels[height_index]
+                if self.lanes.staged_bars:
+                    single = self.straight_bar_episode[ids] & (self.terrain_variant[ids] == 0)
+                    self.straight_bar_height[ids] = torch.where(
+                        single, self.bar_height_levels.max(), self.straight_bar_height[ids]
+                    )
+            else:
+                self.straight_bar_episode[ids] = False
+        if self.low_stair_episode is not None:
+            low = torch.rand(ids.numel(), device=self.device) < self.low_stair_fraction if self.auto_commands else False
+            self.low_stair_episode[ids] = low & self.low_stair_surfaces[self.surface[ids]]
         height = (
             self._sample_heights_for_envs(ids) if self.auto_commands
             else self.commands.new_full((ids.numel(),), self.demo_initial_height)
@@ -571,17 +618,21 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if self.demo_surface is not None:
             self.surface[ids] = self.demo_surface
             return self.demo_variant, 0.0
-        self.surface[ids] = torch.multinomial(self.surface_weights, ids.numel(), replacement=True)
-        if getattr(self, "terrain_curriculum_enabled", False):
-            maxed = self.terrain_maxed[ids]
-            sampled_max = torch.multinomial(self.curriculum_max_weights, ids.numel(), replacement=True)
-            variant = torch.where(maxed, sampled_max, self.terrain_level[ids])
-        elif self.surface_variant_weights is not None:
-            variant = torch.multinomial(self.surface_variant_weights[self.surface[ids]], 1).squeeze(1)
-        elif scut_course:
-            variant = torch.multinomial(self.variant_weights, ids.numel(), replacement=True)
+        if self.directional_curriculum is not None:
+            self.surface[ids] = self.directional_curriculum.surface[ids]
+            variant = self.directional_curriculum.reset(ids)
         else:
-            variant = torch.randint(self.lanes.variants, (ids.numel(),), device=self.device)
+            self.surface[ids] = torch.multinomial(self.surface_weights, ids.numel(), replacement=True)
+            if getattr(self, "terrain_curriculum_enabled", False):
+                maxed = self.terrain_maxed[ids]
+                sampled_max = torch.multinomial(self.curriculum_max_weights, ids.numel(), replacement=True)
+                variant = torch.where(maxed, sampled_max, self.terrain_level[ids])
+            elif self.surface_variant_weights is not None:
+                variant = torch.multinomial(self.surface_variant_weights[self.surface[ids]], 1).squeeze(1)
+            elif scut_course:
+                variant = torch.multinomial(self.variant_weights, ids.numel(), replacement=True)
+            else:
+                variant = torch.randint(self.lanes.variants, (ids.numel(),), device=self.device)
         jitter = torch.rand(ids.numel(), device=self.device) * 0.12 - 0.06
         return variant, jitter
 
@@ -597,7 +648,9 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         qpos[:, self.base_xy[0]] = 0.0
         qpos[:, self.base_xy[1]] = self.spawn_y[ids] + jitter
         if scut_course:
-            if self.auto_commands:
+            if self.auto_commands and self.directional_curriculum is not None:
+                reverse = self.directional_curriculum.reverse[ids]
+            elif self.auto_commands:
                 reverse_probability = (
                     0.5 if self.reverse_probabilities is None else self.reverse_probabilities[self.surface[ids]]
                 )
@@ -675,6 +728,9 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             if self.bar_speed is not None:
                 level = torch.randint(self.bar_speed_levels.numel(), (ids.numel(),), device=self.device)
                 self.bar_speed[ids] = self.bar_speed_levels[level]
+                if self.lanes.isolated_bars:
+                    entry = (self.surface[ids] == self.bar_surface) & (self.terrain_variant[ids] == 0)
+                    self.bar_speed[ids] = torch.where(entry, self.bar_speed_levels.max(), self.bar_speed[ids])
             sampler = self.special_command_sampler
             if sampler is not None and sampler.start_stop_fraction:
                 eligible = self.surface[ids] == 0
@@ -726,14 +782,17 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
     def _critic_terrain_observations(self):
         return critic_terrain_observations(self)
 
-    def _drive(self, actions):
+    def _leg_position_targets(self, actions):
         nominal = self._poses(self.commands[:, 2])[:, self.leg_columns]
         offsets = (actions[:, :4] * self.leg_action_scale).clamp(-0.35, 0.35)
         targets = nominal + offsets * self.leg_direction + self.leg_bias
         # The position servo needs the equivalent target nearest the current joint angle.
         current = self.robot.get_dofs_position(self.leg_dofs)
         targets += tau * torch.round((current - targets) / tau)
-        self.robot.control_dofs_position(targets, self.leg_dofs)
+        return targets
+
+    def _drive(self, actions):
+        self.robot.control_dofs_position(self._leg_position_targets(actions), self.leg_dofs)
         self.robot.control_dofs_position(self.gimbal_target, self.gimbal_dofs)
 
     def _effective_recorded_actions(self, actions):
@@ -747,6 +806,9 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if self.free_drive:
             return torch.zeros_like(self.episode_length_buf, dtype=torch.bool)
         timed_out = super()._episode_timeout()
+        curriculum = self.directional_curriculum
+        if self.auto_commands and curriculum is not None and curriculum.isolated_done is not None:
+            timed_out |= curriculum.isolated_done
         if self.recovery_fraction:
             timed_out &= self.recovery_steps < 0
         return timed_out
@@ -809,6 +871,9 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         fallen = body_contact | (clearance < 0.045) | (gravity[:, 2] > -0.65) | pitch_fallen
         if self.recovery_fraction:
             fallen = check_recovery(self, fallen, out_of_bounds, gravity, contact, height_target)
+        if self.directional_curriculum is not None and self.auto_commands:
+            self.directional_curriculum.observe(pos[:, 0], self.episode_steps + 1, self.terrain_variant,
+                                                fallen, out_of_bounds)
         return fallen, out_of_bounds
 
     def _update_drop_landing(self, pos, contact):
@@ -866,5 +931,5 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         pitch = update_step_metrics_and_logs(self, extras, done, lin_vel, ang_vel)
         record_recovery_counts(self, extras)
         if self.auto_commands:
-            step_events(self, done)
+            step_events(self, done, extras["wheel_contacts"])
             step_commands(self, done, lin_vel, ang_vel, pitch, extras)

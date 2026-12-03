@@ -2,6 +2,7 @@
 
 import torch
 
+from tasks.randomization.leg_roll_impact import LegRollImpact
 from tasks.terrains.lanes import ScutGroundLanes
 
 
@@ -32,6 +33,8 @@ def init_events(env, settings):
     env.events_cfg = settings.get("events", {"enabled": False})
     env.events_enabled = bool(env.events_cfg.get("enabled", False))
     env.base_dofs = list(env.robot.get_joint("base_link").dofs_idx_local)
+    impact = env.events_cfg.get("leg_roll_impact", {})
+    env.leg_roll_impact = LegRollImpact(env, impact) if env.events_enabled and impact.get("enabled", False) else None
     if env.events_enabled:
         env.push_time = env.commands.new_zeros(env.num_envs)
         env.wrench_time = env.commands.new_zeros(env.num_envs)
@@ -59,6 +62,8 @@ def sample_event_wrenches(env, ids):
 def apply_external_wrench(env):
     if getattr(env, "events_enabled", False) and env.auto_commands:
         env.robot.control_dofs_force(env.ext_wrench, env.base_dofs)
+        if env.leg_roll_impact is not None:
+            env.leg_roll_impact.apply()
 
 
 def perturb_stance_height(env, ids, height):
@@ -137,6 +142,8 @@ def reset_event_timers(env, ids):
         sample_event_wrenches(env, ids)
     else:
         env.ext_wrench[ids] = 0.0
+    if env.leg_roll_impact is not None:
+        env.leg_roll_impact.reset(ids)
 
 
 def apply_air_drop_braking(env, ids, air_drop_rows, air_drop_vel):
@@ -159,7 +166,7 @@ def apply_air_drop_braking(env, ids, air_drop_rows, air_drop_vel):
         env.scut_reward.braking_cost.reference_forward[b_ids] = b_vel
 
 
-def step_events(env, done):
+def step_events(env, done, wheel_contacts):
     if not getattr(env, "events_enabled", False):
         return
     env.push_time -= env.control_dt
@@ -167,6 +174,9 @@ def step_events(env, done):
     active_env = ~done
     if env.recovery_fraction:
         active_env = active_env & (env.recovery_steps < 0)
+    if env.leg_roll_impact is not None:
+        env.leg_roll_impact.schedule(env, done, wheel_contacts)
+        active_env &= env.leg_roll_impact.recovery == 0
     due_push = ((env.push_time <= 0.0) & active_env).nonzero(as_tuple=True)[0]
     if due_push.numel():
         ev = env.events_cfg

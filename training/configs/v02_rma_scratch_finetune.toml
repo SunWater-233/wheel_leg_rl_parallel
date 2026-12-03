@@ -1,0 +1,15 @@
+extends = "v02_rma_scratch_student.toml"
+
+[task.locomotion]
+rma_mode = "finetune"
+
+[ppo]
+save_interval = 10
+max_action_std = 0.07
+init_checkpoint_min_std = 0.04
+
+[ppo.algorithm]
+learning_rate = 1.2e-5
+clip_param = 0.10
+entropy_coef = 0.001
+num_learning_epochs = 4

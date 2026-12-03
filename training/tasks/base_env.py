@@ -29,7 +29,7 @@ class FlatEnv(VecEnv):
     wheel_signs = (1.0, 1.0)
 
     def __init__(self, model_path, num_envs, episode_seconds=None, viewer=False, *, task_config=None,
-                 training_view_fps=None, keyboard_view=False, viewer_fps=None):
+                 training_view_fps=None, keyboard_view=False, viewer_fps=None, batch_dofs_info=False):
         self.on_step = None
         self.step_visualizer = training_view_fps is None and not keyboard_view
         self.device = gs.device
@@ -45,7 +45,7 @@ class FlatEnv(VecEnv):
             show_viewer=viewer,
             sim_options=gs.options.SimOptions(dt=self.physics_dt, substeps=1),
             rigid_options=gs.options.RigidOptions(enable_self_collision=False, batch_links_info=batched_dynamics,
-                                                  batch_dofs_info=batched_dynamics),
+                                                  batch_dofs_info=batched_dynamics or batch_dofs_info),
             vis_options=gs.options.VisOptions(rendered_envs_idx=None if self.step_visualizer else [0],
                                               shadow=not keyboard_view),
             viewer_options=gs.options.ViewerOptions(

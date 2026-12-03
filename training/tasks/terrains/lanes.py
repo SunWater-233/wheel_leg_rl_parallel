@@ -120,6 +120,8 @@ class ScutV1Lanes(TerrainLanes):
     travel_limit = 4.8
     lateral_limit = 4.20
     approach_x = 4.2
+    outer_bar_x = 2.5
+    hard_bar_width = 0.05
     deck_half_length = 2.5
     deck_half_width = 3.5
     deck_spawn_x = 1.4
@@ -189,9 +191,9 @@ class ScutV1Lanes(TerrainLanes):
             return -np.interp(difficulty, (0.0, 1.0), (0.05, 0.15)) * np.maximum(3.5 - radius, 0.0)
         if surface == "bars":
             count = 4 if difficulty >= 0.5 else 2
-            width = np.interp(difficulty, (0.0, 1.0), (0.20, 0.05))
+            width = np.interp(difficulty, (0.0, 1.0), (0.20, self.hard_bar_width))
             height = np.interp(difficulty, (0.0, 1.0), (0.02, 0.06))
-            x_bars = np.linspace(-2.5, 2.5, count)
+            x_bars = np.linspace(-self.outer_bar_x, self.outer_bar_x, count)
             y_bars = np.linspace(-2.5, 2.5, count) + rng.uniform(-0.2, 0.2)
             across = np.min(np.abs(x[:, None] - x_bars), axis=1)[:, None]
             along = np.min(np.abs(y[:, None] - y_bars), axis=1)[None, :]
@@ -213,6 +215,10 @@ class ScutV1Lanes(TerrainLanes):
 class ScutGroundLanes(ScutV1Lanes):
     """Grounded SCUT terrain with an extended straight for flat starts and stops."""
 
+    course_end_x = 3.7
+    course_timeout_s = 16.0
+    isolated_bar_timeout_s = 6.0
+
     surfaces = SCUT_GROUND_SURFACES
     surface_weights = (0.40, 0.10, 0.12, 0.10, 0.08, 0.08, 0.06, 0.06)
     half_length = 12.0
@@ -231,6 +237,9 @@ class ScutGroundLanes(ScutV1Lanes):
 
     def __init__(self, settings):
         self.scale = settings["scut_ground_scale"]
+        curriculum = settings.get("terrain_curriculum", {})
+        self.staged_bars = curriculum.get("staged_bars", False)
+        self.isolated_bars = curriculum.get("isolated_bars", False)
         self.surfaces = self.surface_names(settings)
         bars = self.surfaces.index("bars")
         fraction = settings["scut_ground_bars_fraction"]
@@ -273,6 +282,8 @@ class ScutGroundLanes(ScutV1Lanes):
             if bump_fraction:
                 self.surface_weights += (bump_fraction,)
         super().__init__(settings)
+        if self.isolated_bars:
+            self.spawn_x[bars * self.variants:(bars + 1) * self.variants] = self.approach_x - self.outer_bar_x
 
     def _tile(self, surface, difficulty, x, y, radius, rng):
         if surface == SCUT_GROUND_SPEED_BUMP:
@@ -303,6 +314,16 @@ class ScutGroundLanes(ScutV1Lanes):
             lateral *= np.clip((0.90 - np.abs(y[:, None])) / 0.18, 0.0, 1.0)
             return self.scale * (0.01875 + 0.01875 * difficulty) * (ridges @ lateral.T)
         profile = super()._tile(surface, difficulty, x, y, radius, rng)
+        if surface == "bars" and self.isolated_bars:
+            half_width = max(self.hard_bar_width, self.spacing) / 2
+            ridge = np.abs(x) <= half_width + 1e-8
+            return self.scale * (0.04 + 0.02 * difficulty) * ridge[:, None] * (radius <= 3.5)
+        if surface == "bars" and self.staged_bars and difficulty < 1.0:
+            # Consume the standard tile's random draw so other lanes keep the same terrain.
+            centers = (0.0,) if difficulty == 0.0 else (-self.outer_bar_x, self.outer_bar_x)
+            half_width = 0.10 if difficulty == 0.0 else 0.0625
+            ridge = np.min(np.abs(x[:, None] - np.array(centers)), axis=1) <= half_width + 1e-8
+            return self.scale * (0.02 + 0.04 * difficulty) * ridge[:, None] * (radius <= 3.5)
         if surface == "rough":
             # The reference rough tile has one amplitude; expose three levels for validation.
             profile *= 0.60 + 0.40 * difficulty

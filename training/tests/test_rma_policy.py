@@ -51,6 +51,71 @@ class RmaTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertTrue(all(name.startswith("rma_student.") for name in changed))
 
+    def test_finetune_action_alignment_keeps_actor_frozen_and_masks_symmetric(self):
+        obs = example_observations()
+        mask = torch.zeros((8, 2), dtype=torch.bool)
+        mask[:2, 0] = True
+        mask[2:6, 1] = True
+        obs["rma_action_mask"] = mask
+        groups = {"policy": ["policy", "policy_history"], "critic": ["critic"]}
+        policy = RmaActorCritic(obs, groups, 6, mode="finetune", history_steps=25)
+        ppo = RmaPPO(policy, adapter_action_weight=0.5, device="cpu")
+        ppo._sample_batch = lambda observations: observations
+        metrics = ppo._train_adapter(obs, updates=1)
+        self.assertGreater(metrics["rma_action_alignment"], 0.0)
+        self.assertAlmostEqual(metrics["rma_action_turn_fraction"], 0.25)
+        self.assertAlmostEqual(metrics["rma_action_terrain_fraction"], 0.5)
+        self.assertTrue(all(param.grad is None for param in policy.actor.parameters()))
+        self.assertTrue(all(param.grad is None for param in policy.rma_teacher.parameters()))
+        mirrored, _ = mirror_locomotion_data(obs=obs)
+        torch.testing.assert_close(mirrored["rma_action_mask"][8:], mask)
+
+    def test_teacher_aux_updates_only_teacher_encoder_and_decouples_optimizers(self):
+        obs = example_observations()
+        groups = {"policy": ["policy", "policy_history"], "critic": ["critic"]}
+        policy = RmaActorCritic(obs, groups, 6, mode="teacher", history_steps=25)
+        ppo = RmaPPO(policy, learning_rate=1.5e-5, device="cpu")
+        self.assertGreater(ppo.optimizer.param_groups[1]["lr"], ppo.optimizer.param_groups[0]["lr"])
+        self.assertGreaterEqual(ppo.adapter_optimizer.param_groups[0]["lr"], 3e-4)
+        before = {name: p.detach().clone() for name, p in policy.named_parameters()}
+        metrics = ppo._update_teacher_representation(obs, updates=2)
+        self.assertGreater(metrics["rma_factor_recon_mae"], 0.0)
+        self.assertGreater(metrics["rma_latent_std"], 0.0)
+        changed = [name for name, p in policy.named_parameters() if not torch.equal(before[name], p)]
+        self.assertTrue(changed)
+        self.assertTrue(all(name.startswith("rma_teacher.") for name in changed))
+
+    def test_kl_schedule_preserves_teacher_learning_rate_during_optimizer_step(self):
+        obs = example_observations()
+        groups = {"policy": ["policy", "policy_history"], "critic": ["critic"]}
+        policy = RmaActorCritic(obs, groups, 6, mode="teacher", history_steps=25)
+        ppo = RmaPPO(
+            policy, learning_rate=1e-4, schedule="adaptive", desired_kl=0.01,
+            num_learning_epochs=1, num_mini_batches=1,
+            teacher_lr_scale=8.0, teacher_context_lr_scale=1.0, device="cpu",
+        )
+        ppo.init_storage("rl", 8, 2, obs, [6])
+        with torch.inference_mode():
+            for _ in range(2):
+                ppo.act(obs)
+                ppo.process_env_step(obs, torch.randn(8), torch.zeros(8, dtype=torch.bool), {})
+            ppo.compute_returns(obs)
+        # Force a KL above the upper threshold in the first and only PPO minibatch.
+        ppo.storage.mu.add_(1)
+        step_rates = []
+
+        def record_rates(optimizer, *_):
+            step_rates.append(tuple(group["lr"] for group in optimizer.param_groups))
+
+        ppo.optimizer.register_step_pre_hook(record_rates)
+        metrics = ppo.update()
+        self.assertAlmostEqual(metrics["rma_backbone_lr"], 1e-4 / 1.5)
+        self.assertAlmostEqual(metrics["rma_teacher_lr"], 8.0 * metrics["rma_backbone_lr"])
+        self.assertAlmostEqual(metrics["rma_adapter_lr"], 3e-4)
+        self.assertTrue(step_rates)
+        for backbone_lr, teacher_lr in step_rates:
+            self.assertAlmostEqual(teacher_lr, 8.0 * backbone_lr)
+
     def test_mirror_preserves_factors_and_transforms_full_history(self):
         obs = example_observations()
         combined, _ = mirror_locomotion_data(obs=obs)

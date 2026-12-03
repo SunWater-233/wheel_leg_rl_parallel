@@ -140,7 +140,7 @@ def mirror_locomotion_data(
                 mirrored[key] = mirror_critic_obs(value, policy_dim=policy_dim)
             elif key == "parking_context":
                 mirrored[key] = value[..., [1, 0, 3, 2, 5, 4, 6, 7]]
-            elif key in ("body_forward_speed", "parking_target", "rma_factors"):
+            elif key in ("body_forward_speed", "parking_target", "rma_factors", "rma_action_mask"):
                 mirrored[key] = value.clone()
             else:
                 raise ValueError(f"Unsupported observation group for left-right mirroring: {key!r}")

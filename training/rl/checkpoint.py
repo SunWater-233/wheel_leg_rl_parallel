@@ -155,14 +155,15 @@ def build_inference_policy(env, ppo, checkpoint, *, actor_true_forward_speed=Fal
                            learned_parking=None, rma_mode=None, rma_history_steps=None):
     if learned_parking is None:
         learned_parking = getattr(env, "learned_parking", False)
+    if rma_mode is None:
+        rma_mode = getattr(env, "rma_mode", "off")
     cfg = runner_config(
         ppo,
         actor_true_forward_speed=actor_true_forward_speed,
         actor_history_steps=actor_history_steps,
+        rma_mode=rma_mode,
     )
     runner_class = OnPolicyRunner
-    if rma_mode is None:
-        rma_mode = getattr(env, "rma_mode", "off")
     options = {}
     if rma_mode != "off":
         from rl.rma_policy import RmaRunner

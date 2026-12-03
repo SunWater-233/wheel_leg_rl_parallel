@@ -1,0 +1,11 @@
+extends = "v02_rma_scratch_teacher_terrain.toml"
+
+[task.locomotion]
+rma_mode = "student"
+
+[ppo]
+init_checkpoint_min_std = 0.0
+
+[ppo.algorithm]
+learning_rate = 3e-4
+schedule = "fixed"

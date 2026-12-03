@@ -70,9 +70,12 @@ def update_step_metrics_and_logs(env, extras, done, lin_vel, ang_vel):
             "leg_fore_aft_gap_cm": fore_aft,
             "leg_height_gap_cm": height_gap,
         }
+        if env.leg_roll_impact is not None:
+            extras["log"].update(env.leg_roll_impact.episode_metrics(finished))
         if env.terrain_traversal:
             extras["log"]["terrain_progress_m"] = env.traversal_distance[finished]
-            if getattr(env, "terrain_curriculum_enabled", False) and env.auto_commands:
+            if (getattr(env, "terrain_curriculum_enabled", False) and env.auto_commands
+                    and getattr(env, "directional_curriculum", None) is None):
                 obs_mask = env.surface[finished] != 0
                 if obs_mask.any():
                     f_obs = finished[obs_mask]

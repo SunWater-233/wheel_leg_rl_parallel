@@ -5,6 +5,11 @@ import torch
 from configs.experiment import normalize_range_spec
 
 
+def precision_turn(commands):
+    yaw_rate = commands[:, 1].abs()
+    return (commands[:, 0].abs() <= 0.12) & (yaw_rate >= 1.0) & (yaw_rate <= 3.1)
+
+
 def sample_range_spec(range_spec, count, device):
     """Uniformly sample `count` values across one or more disjoint (low, high) intervals."""
     if count <= 0:

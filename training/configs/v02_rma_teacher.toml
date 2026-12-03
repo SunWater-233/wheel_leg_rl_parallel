@@ -3,3 +3,6 @@ extends = "v02_sim2real_stage4_park_leso.toml"
 [task.locomotion]
 rma_mode = "teacher"
 rma_history_steps = 25
+
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 0.50

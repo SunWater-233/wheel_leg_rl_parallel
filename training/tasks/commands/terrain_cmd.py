@@ -58,6 +58,16 @@ def sample_terrain_command_goals(env, t_ids):
     stop_low, stop_high = cfg.get("stop_duration_range", (0.85, 1.60))
     dur = torch.where(do_stop, stop_low + (stop_high - stop_low) * u[:, 3], dur)
     dur = torch.where(do_spin, 0.90 + 0.70 * u[:, 3], dur)
+    if getattr(env, "straight_bar_episode", None) is not None:
+        straight = env.straight_bar_episode[t_ids]
+        vx = torch.where(straight, sign_x * env.bar_speed[t_ids], vx)
+        wz = wz.masked_fill(straight, 0.0)
+        dur = torch.where(straight, env.max_episode_length * env.control_dt, dur)
+    if getattr(env, "low_stair_episode", None) is not None:
+        low = env.low_stair_episode[t_ids]
+        vx = torch.where(low, sign_x * 0.65, vx)
+        wz = wz.masked_fill(low, 0.0)
+        dur = torch.where(low, env.max_episode_length * env.control_dt, dur)
     return torch.stack((vx, wz), dim=1), dur
 
 

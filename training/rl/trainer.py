@@ -28,7 +28,12 @@ def train(env, options, output, settings, live_view=None):
         runner_class = ParkingRunner
     runner = runner_class(
         env,
-        runner_config(settings["ppo"], actor_true_forward_speed=actor_speed, actor_history_steps=history_steps),
+        runner_config(
+            settings["ppo"],
+            actor_true_forward_speed=actor_speed,
+            actor_history_steps=history_steps,
+            rma_mode=rma_mode,
+        ),
         log_dir=str(output),
         device=str(env.device),
     )

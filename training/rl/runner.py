@@ -52,8 +52,14 @@ class RobotRunner(OnPolicyRunner):
             self.writer.add_scalar("Policy/max_noise_std", std_detached.max().item(), locs["it"])
             self.writer.add_scalar("Policy/mean_noise_std", std_detached.mean().item(), locs["it"])
         if getattr(self.env, "terrain_curriculum_enabled", False):
-            mean_lvl = self.env.terrain_level.float().mean().item()
-            maxed_frac = self.env.terrain_maxed.float().mean().item()
+            levels, maxed = self.env.terrain_level, self.env.terrain_maxed
+            curriculum = getattr(self.env, "directional_curriculum", None)
+            if curriculum is not None:
+                curriculum.log(self.writer, locs["it"])
+                obstacles = curriculum.surface != 0
+                levels, maxed = levels[obstacles], maxed[obstacles]
+            mean_lvl = levels.float().sum().item() / max(levels.numel(), 1)
+            maxed_frac = maxed.float().sum().item() / max(maxed.numel(), 1)
             self.writer.add_scalar("Curriculum/mean_terrain_level", mean_lvl, locs["it"])
             self.writer.add_scalar("Curriculum/maxed_fraction", maxed_frac, locs["it"])
             print(

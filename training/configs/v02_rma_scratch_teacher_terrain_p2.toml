@@ -1,0 +1,33 @@
+extends = "v02_rma_scratch_teacher_terrain.toml"
+
+# Stage 2B terrain hardening & low-noise convergence from Stage 2A Teacher:
+# - Doubles stairs/inv_stairs_high/rough lane share (0.10 -> 0.20) to eliminate timeouts
+# - Keeps strong bars (0.18) & rough_slope/compound (0.14) focus with balanced difficulty progression
+# - Lowers entropy_coef & max_action_std so the Teacher sharpens bars crossing and yaw tracking
+[task.locomotion]
+stationary_episode_fraction = 0.18
+scut_ground_bars_fraction = 0.18
+scut_ground_bars_reverse_probability = 0.55
+scut_ground_bars_variant_weights = [0.20, 0.35, 0.45]
+scut_ground_compound_fraction = 0.14
+scut_ground_single_side_fraction = 0.04
+scut_ground_speed_bump_fraction = 0.04
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.20
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 3.2
+yaw_reward_weight = 2.4
+
+[ppo]
+save_interval = 50
+max_action_std = 0.14
+init_checkpoint_min_std = 0.05
+
+[ppo.algorithm]
+learning_rate = 5e-5
+schedule = "adaptive"
+desired_kl = 0.008
+clip_param = 0.15
+entropy_coef = 0.001

@@ -73,6 +73,23 @@ RMA 配置继承 Stage 4 驻车训练。Actor 和原驻车估计器继续使用 
 
 Student 和 finetune checkpoint 支持现有的 NumPy 导出到部署包。对比 `Loss/rma_latent_mae` 和常量基准 `Loss/rma_constant_latent_mae`，再用 `eval.parking_stability` 比较驻车。仿真通过后按实际腿高匹配的 500 Hz 实车数据验收。
 
+### RMA 从头训练
+
+平地 Teacher 从随机权重和新建 Adam 开始，先训练平衡、跟踪及起停。地形 Teacher 接着扩大到 v3 的地形配比和动力学分布，Student 在同一课程中冻结策略并训练历史编码器。前三阶段使用相同的观测、动作和网络结构。
+
+Teacher 使用初始学习率 `1e-4`、目标 KL `0.01` 和每环境每轮 24 步。KL 调度更新主干学习率，Teacher 编码器保留配置倍率与 `3e-4` 下限。TensorBoard 记录 `Loss/rma_backbone_lr`、`Loss/rma_teacher_lr` 和 `Loss/rma_adapter_lr`。
+
+```powershell
+$run = "outputs/rma_scratch"
+uv run --locked main.py train --config configs/v02_rma_scratch_teacher_flat.toml --num-envs 512 --iterations 800 --output "$run/teacher_flat"
+uv run --locked main.py train --config configs/v02_rma_scratch_teacher_terrain.toml --init-checkpoint "$run/teacher_flat/model_799.pt" --num-envs 512 --iterations 800 --output "$run/teacher_terrain"
+uv run --locked main.py train --config configs/v02_rma_scratch_student.toml --init-checkpoint "$run/teacher_terrain/model_799.pt" --num-envs 512 --iterations 200 --output "$run/student"
+```
+
+上面的轮数是首轮预算。平地 Teacher 验证平衡、起停和回转后进入地形阶段，地形 Teacher 先跑驻车和复杂地形评测再蒸馏。分阶段用 `--init-checkpoint` 传递策略权重并新建优化器。同一阶段用 `--resume` 恢复 PPO、Student 优化器以及已创建的 Teacher 辅助重构头和优化器。
+
+Student 和 v3 使用相同的评测工况，逐项对比粗糙坡倒车横偏与出道、`0.18 m` 腿高倒车横坎跌倒、48 域抗推、30 秒驻车和分档回转。根据 Student 的评测结果，可用 `v02_rma_scratch_finetune.toml` 继续小步长微调，或直接导出 Student。
+
 ### 本机训练与续训
 
 ```powershell

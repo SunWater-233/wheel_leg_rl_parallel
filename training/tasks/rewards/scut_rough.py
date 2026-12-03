@@ -7,6 +7,7 @@ from genesis.utils.geom import inv_transform_by_quat
 from torch.nn.functional import smooth_l1_loss
 
 from configs.experiment import MAX_FORWARD_ACCELERATION
+from tasks.commands.special_mode import precision_turn
 
 CONTACT_TIME_TOLERANCE = 1e-6
 
@@ -360,10 +361,13 @@ class ScutRoughReward:
                 & (goal_yaw.abs() <= tracking["yaw_deadband"])
                 & (contact[:, env.wheel_links, 2] > regularization["unloaded_wheel_force_threshold"]).all(dim=1)
             )
-            # Fade added smoothing when velocity or pitch rate calls for a balance recovery.
+            # Fade added smoothing when velocity, attitude rate, or leg compression calls for active rejection.
             speed_gate = (1.0 - measured_forward.abs() / 0.15).clamp(0.0, 1.0)
             pitch_gate = (1.0 - ang_vel[:, 1].abs() / 0.8).clamp(0.0, 1.0)
-            park_gate = parked * speed_gate * pitch_gate
+            roll_gate = (1.0 - ang_vel[:, 0].abs() / 0.4).clamp(0.0, 1.0)
+            leg_compress = (env.commands[:, 2:3] - env.measured_heights).clamp_min(0.0).max(dim=1).values
+            height_gate = (1.0 - leg_compress / 0.02).clamp(0.0, 1.0)
+            park_gate = parked * speed_gate * pitch_gate * roll_gate * height_gate
         motion_cost = self._motion_cost(actions, joint_velocity, wheels, quat, park_gate)
         if self.park_pitch_band_cost is not None:
             fixed_height_gate = park_gate * (env.height_rate.abs() <= 0.02)
@@ -450,19 +454,47 @@ class ScutRoughReward:
         forward_wheel_vel = wheel_vel * env.wheel_direction
         target_wheel_vel = forward_target[:, None] / env.wheel_radius
         unloaded_wheel_spin = (unloaded_wheel * (forward_wheel_vel - target_wheel_vel).square()).sum(dim=1)
+        spin_weight = regularization["unloaded_wheel_spin_weight"]
+        extra_spin_weight = regularization["bar_unloaded_wheel_spin_extra_weight"]
+        if extra_spin_weight:
+            spin_weight = spin_weight + extra_spin_weight * env.straight_bar_episode
         contact_weight = regularization["nonwheel_contact_weight"] + regularization["airborne_nonwheel_contact_extra_weight"] * in_air
         fall_weight = regularization["fall_weight"] + regularization["airborne_fall_extra_weight"] * in_air
         regularization_cost = (
             motion_cost
             + regularization["torque_weight"] * torque.square().sum(dim=1)
             + regularization["wheel_power_weight"] * (wheel_torque * wheel_vel).clamp_min(0.0).sum(dim=1)
-            + regularization["unloaded_wheel_spin_weight"] * unloaded_wheel_spin
+            + spin_weight * unloaded_wheel_spin
             + regularization["vertical_velocity_weight"] * lin_vel[:, 2].square()
             + regularization["body_angular_velocity_weight"] * ang_vel[:, :2].square().sum(dim=1)
             + contact_weight * bad_contact
             + fall_weight * fallen
         )
         reward = tracking_reward - regularization_cost
+        if tracking["flat_leg_drop_weight"]:
+            flat_hold = (
+                (env.surface == 0) & ~airborne & ~fallen & ~bad_contact
+                & (env.height_rate.abs() <= 0.025)
+                & ((env.goals[:, 2] - env.commands[:, 2]).abs() <= 0.01)
+            )
+            grounded_wheels = contact[:, env.wheel_links, 2] > regularization["unloaded_wheel_force_threshold"]
+            leg_drop = (env.commands[:, 2:3] - env.measured_heights - 0.004).clamp_min(0.0)
+            worst_drop = (leg_drop * grounded_wheels).max(dim=1).values
+            drop_cost = smooth_l1_loss(
+                worst_drop / tracking["flat_leg_drop_scale"], torch.zeros_like(worst_drop), reduction="none",
+            )
+            reward -= tracking["flat_leg_drop_weight"] * flat_hold * drop_cost
+        impact = getattr(env, "leg_roll_impact", None)
+        if impact is not None and env.auto_commands:
+            grounded = contact[:, env.wheel_links, 2] > regularization["unloaded_wheel_force_threshold"]
+            reward -= impact.cost(env, ang_vel, gravity, grounded)
+        if tracking["flat_precision_yaw_weight"]:
+            settled = (env.goals[:, 1] - yaw).abs() <= 0.12
+            turning = precision_turn(env.commands) & (env.surface == 0) & settled & ~airborne & ~bad_contact & ~fallen
+            if impact is not None:
+                turning &= impact.recovery == 0
+            turn_error = smooth_l1_loss(yaw_error / 0.20, torch.zeros_like(yaw_error), reduction="none")
+            reward -= tracking["flat_precision_yaw_weight"] * turning * turn_error
         if self.flat_start_stop_cost is not None:
             goal_forward, goal_yaw = env.goals[:, :2].unbind(dim=1)
             parked_request = (

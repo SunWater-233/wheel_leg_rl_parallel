@@ -5,7 +5,7 @@ Reads a recorded run directory (``dataset.npz``, ``obs_500hz.npz``, ``meta.json`
 ``summary.json``) and produces:
   1. Terminal diagnostic summary + ``analysis.json``
   2. Self-contained interactive ``report.html``
-  3. Actuator lag & PD torque residual SysID metrics (for next-round training DR)
+  3. Wheel tracking lag and timing-aligned PD torque residuals
   4. 28D observation OOD check against V0.2 training ranges
   5. Optional ``--replay-bundle`` shadow comparison of a newly trained checkpoint
 """
@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -27,8 +28,10 @@ for p in (HOST_DIR, DEPLOY_TOOLS_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from telemetry_capture import MOTOR_NAMES  # noqa: E402
-from policy_runtime import POLICY_JOINT_NAMES, PolicyBundle  # noqa: E402
+from telemetry_capture import CHASSIS_MODE_NAMES, MOTOR_NAMES  # noqa: E402
+from policy_runtime import POLICY_JOINT_NAMES, PolicyBundle, wrap_to_pi  # noqa: E402
+
+NORMAL_MODE = CHASSIS_MODE_NAMES.index("NORMAL")
 
 OBS_28_SPEC = (
     ("cmd_vx", -2.6, 2.6),
@@ -93,11 +96,99 @@ def _safe_corr(a: np.ndarray, b: np.ndarray) -> float | None:
     return float(np.corrcoef(a, b)[0, 1])
 
 
+def _analyze_pd_feedback(
+    ds: Any,
+    obs: Any,
+    events_path: Path,
+    source_to_apply_ms: int,
+    feedback_delay_ms: int,
+    limits: np.ndarray,
+) -> dict[str, Any] | None:
+    """Estimate torque on the MCU clock from held commands and zero feedforward."""
+    keys = {"seq", "mcu_ms", "motor_pos", "motor_vel", "motor_tau", "rl_flags", "chassis_mode", "fault_flags"}
+    if not keys.issubset(obs.files):
+        return None
+    seq = obs["seq"]
+    ms = obs["mcu_ms"].astype(np.int64)
+    if len(seq) < 2 or np.any(seq[1:] <= seq[:-1]) or np.any(np.diff(ms) < 0):
+        return None
+    src = ds["obs_seq"]
+    source_row = np.minimum(np.searchsorted(seq, src), len(seq) - 1)
+    matched = seq[source_row] == src
+    active = ds["rl_active_mask"].astype(bool)
+    if not matched.any() or np.any(active & ~matched):
+        return None
+
+    apply_ms = ms[source_row[matched]] + source_to_apply_ms
+    if np.any(np.diff(apply_ms) < 0):
+        return None
+    held = np.searchsorted(apply_ms, ms, side="right") - 1
+    cmd = np.flatnonzero(matched)[np.maximum(held, 0)]
+    kp = np.clip(ds["kp_fw"][cmd, :4], 0.0, 200.0)
+    kd = np.clip(ds["kd_fw"][cmd], 0.0, [10.0] * 4 + [5.0] * 2)
+    v_ref = ds["v_ref_fw"][cmd].copy()
+    v_ref[:, 4:] = np.clip(v_ref[:, 4:], -52.0, 52.0)
+    expected = kd * (v_ref - obs["motor_vel"])
+    expected[:, :4] += kp * wrap_to_pi(ds["q_ref_fw"][cmd, :4] - obs["motor_pos"][:, :4])
+    expected = np.clip(expected, -limits, limits)
+
+    torque_row = np.maximum(np.searchsorted(ms, ms - feedback_delay_ms, side="right") - 1, 0)
+    normal = (obs["chassis_mode"] == NORMAL_MODE) & (obs["fault_flags"] == 0) & (obs["rl_flags"] == 1)
+    valid = (held >= 0) & active[cmd] & normal
+    measured = obs["motor_tau"]
+    aligned = expected[torque_row]
+    alignment_error_ms = ms - ms[torque_row] - feedback_delay_ms
+    valid &= valid[torque_row] & (alignment_error_ms >= 0) & (alignment_error_ms <= 1)
+    valid &= np.isfinite(aligned).all(axis=1) & np.isfinite(measured).all(axis=1)
+    if not valid.any():
+        return None
+    residual = np.abs(aligned - measured)
+    warning_points = []
+    if events_path.is_file():
+        t_s = ds["t_s"]
+        fresh = ds["tau_pd_expected_fw"]
+        motor_feedback = ds["tau_meas_fw"]
+        events = events_path.read_text(encoding="utf-8")
+        for stamp in re.findall(r"(?m)^\[\s*(\d+(?:\.\d+)?)s\]\s+PD_TORQUE_MISMATCH\s", events):
+            row = int(np.argmin(np.abs(t_s - float(stamp))))
+            feedback_row = source_row[row]
+            if not matched[row] or not valid[feedback_row] or abs(t_s[row] - float(stamp)) > 0.001:
+                continue
+            warning_points.append({
+                "t_s": float(stamp),
+                "fresh_max_leg_gap_nm": round(float(np.max(np.abs(fresh[row, :4] - motor_feedback[row, :4]))), 2),
+                "aligned_max_leg_gap_nm": round(float(np.max(residual[feedback_row, :4])), 2),
+            })
+
+    def summarize(mask: np.ndarray) -> dict[str, Any] | None:
+        if not mask.any():
+            return None
+        leg_gap = np.max(residual[mask, :4], axis=1)
+        return {
+            "frames": int(mask.sum()),
+            "mae_nm": np.round(np.mean(residual[mask], axis=0), 3).tolist(),
+            "max_leg_gap_gt_8nm_percent": round(float(100.0 * np.mean(leg_gap > 8.0)), 2),
+            "leg_command_limit_frames": int(np.sum(np.any(np.abs(aligned[mask, :4]) >= limits[:4], axis=1))),
+        }
+
+    below_19cm = np.min(obs["leg_height"], axis=1) < 0.19 if "leg_height" in obs.files else np.zeros_like(valid)
+    return {
+        "assumed_source_to_apply_ms": source_to_apply_ms,
+        "assumed_feedback_delay_ms": feedback_delay_ms,
+        "motor_order": list(MOTOR_NAMES),
+        "rl_active": summarize(valid),
+        "height_below_19cm": summarize(valid & below_19cm),
+        "warning_points": warning_points,
+    }
+
+
 def analyze_run(
     log_dir: Path,
     *,
     replay_bundle: Path | None = None,
     write_html: bool = True,
+    source_to_apply_ms: int = 4,
+    feedback_delay_ms: int = 8,
 ) -> dict[str, Any]:
     log_dir = Path(log_dir).resolve()
     ds_path = log_dir / "dataset.npz"
@@ -107,6 +198,10 @@ def analyze_run(
     meta = json.loads((log_dir / "meta.json").read_text(encoding="utf-8")) if (log_dir / "meta.json").is_file() else {}
     summary = json.loads((log_dir / "summary.json").read_text(encoding="utf-8")) if (log_dir / "summary.json").is_file() else {}
     dt_s = float(meta.get("control_dt", 0.02))
+    leg_lim = float(meta.get("leg_torque_limit", 40.0))
+    wheel_lim = float(meta.get("wheel_torque_limit", 5.0))
+    obs500_path = log_dir / "obs_500hz.npz"
+    pd_feedback = None
 
     with np.load(ds_path) as ds:
         t_s = ds["t_s"]
@@ -126,9 +221,15 @@ def analyze_run(
         dq_sim = ds["dq_sim_unified"]
         rl_active = ds["rl_active_mask"].astype(bool)
         fault_flags = ds["fault_flags"]
+        normal = (ds["chassis_mode"] == NORMAL_MODE) & (fault_flags == 0)
+        if rl_active.any() and obs500_path.is_file():
+            with np.load(obs500_path) as o5:
+                limits = np.array([leg_lim] * 4 + [wheel_lim] * 2)
+                pd_feedback = _analyze_pd_feedback(
+                    ds, o5, log_dir / "events.log", source_to_apply_ms, feedback_delay_ms, limits,
+                )
 
     obs500_stats: dict[str, Any] = {}
-    obs500_path = log_dir / "obs_500hz.npz"
     if obs500_path.is_file():
         with np.load(obs500_path) as o5:
             t5 = o5["t_rx_s"]
@@ -142,9 +243,12 @@ def analyze_run(
                     "total_lost": int(np.sum(o5["lost_before"])),
                 }
 
-    # Analyze active RL segment if available, otherwise fall back to full run (e.g., dry-run)
-    mask = rl_active if np.any(rl_active) else np.ones(len(t_s), dtype=bool)
-    scope = "rl_active" if np.any(rl_active) else "all_frames_shadow"
+    if rl_active.any():
+        mask, scope = rl_active, "rl_active"
+    elif normal.any():
+        mask, scope = normal, "normal_shadow"
+    else:
+        mask, scope = np.ones(len(t_s), dtype=bool), "all_frames_shadow"
 
     # 1. 28D Observation OOD diagnostics
     ood_alerts: list[str] = []
@@ -176,8 +280,6 @@ def analyze_run(
         ood_alerts.append(f"重力向量模长异常: [{float(np.min(grav_norm)):.3f}, {float(np.max(grav_norm)):.3f}]")
 
     # 2. Actuator SysID (PD expected vs measured torque, wheel lag, saturation)
-    leg_lim = float(meta.get("leg_torque_limit", 40.0))
-    wheel_lim = float(meta.get("wheel_torque_limit", 5.0))
     actuator_sysid: dict[str, Any] = {}
     recommendations: list[str] = []
 
@@ -185,43 +287,38 @@ def analyze_run(
         te = tau_exp[mask, i]
         tm = tau_meas[mask, i]
         err = te - tm
-        corr = _safe_corr(te, tm)
+        corr = _safe_corr(te, tm) if scope == "rl_active" else None
         lim = leg_lim if i < 4 else wheel_lim
         sat_pct = float(100.0 * np.mean(np.abs(tm) >= 0.95 * lim))
         entry = {
-            "tau_mae_nm": round(float(np.mean(np.abs(err))), 3),
-            "tau_rmse_nm": round(float(np.sqrt(np.mean(err * err))), 3),
+            "tau_mae_nm": round(float(np.mean(np.abs(err))), 3) if scope == "rl_active" else None,
+            "tau_rmse_nm": round(float(np.sqrt(np.mean(err * err))), 3) if scope == "rl_active" else None,
             "tau_max_meas_nm": round(float(np.max(np.abs(tm))), 3),
             "tau_exp_meas_corr": round(corr, 3) if corr is not None else None,
             "saturation_percent": round(sat_pct, 2),
         }
         actuator_sysid[mname] = entry
-        if scope == "rl_active" and corr is not None and corr < 0.5:
-            recommendations.append(
-                f"{mname}: 预期 PD 力矩与实测相关性仅 {corr:.2f} (MAE={entry['tau_mae_nm']} N·m)，请优先排查方向/零位/堵转"
-            )
-        if sat_pct > 15.0:
+        if scope == "rl_active" and sat_pct > 15.0:
             recommendations.append(
                 f"{mname}: 力矩饱和占比 {sat_pct:.1f}%，建议在下一轮训练加强力矩惩罚或检查实车机械阻尼/偏置"
             )
 
-    # Wheel velocity tracking lag estimation -> recommends wheel_target_delay_steps
-    wheel_lags_ms = []
+    # Command-to-motion tracking lag includes the actuator and chassis dynamics.
     wheel_lag_detail: dict[str, Any] = {}
-    for w_i, (fw_idx, p_idx, wname) in enumerate(((4, 4, "left_wheel"), (5, 5, "right_wheel"))):
-        del w_i
-        lag_ms, corr = _estimate_lag_ms(v_ref[mask, fw_idx], dq_sim[mask, p_idx], dt_s)
+    active_rows = np.flatnonzero(rl_active)
+    segments = np.split(active_rows, np.flatnonzero(np.diff(active_rows) != 1) + 1)
+    longest = max(segments, key=len)
+    cal = meta.get("calibration", {})
+    indices = cal.get("policy_to_firmware_index", list(range(6)))
+    signs = cal.get("joint_sign", [1.0] * 6)
+    for p_idx in (4, 5):
+        fw_idx = indices[p_idx]
+        wname = MOTOR_NAMES[fw_idx]
+        lag_ms, corr = _estimate_lag_ms(v_ref[longest, fw_idx] * signs[p_idx], dq_sim[longest, p_idx], dt_s)
         wheel_lag_detail[wname] = {
             "estimated_lag_ms": round(lag_ms, 1) if lag_ms is not None else None,
             "corr": round(corr, 3) if corr is not None else None,
         }
-        if lag_ms is not None and corr is not None and corr > 0.5:
-            wheel_lags_ms.append(lag_ms)
-    rec_delay_steps = int(round(float(np.mean(wheel_lags_ms)) / 2.0)) if wheel_lags_ms else None
-    if rec_delay_steps is not None:
-        recommendations.append(
-            f"轮速响应估计滞后 ≈ {float(np.mean(wheel_lags_ms)):.1f} ms -> 下一轮训练建议参考 wheel_target_delay_steps = {rec_delay_steps} (2ms步)"
-        )
 
     # 3. Leg height comparison (MCU VMC vs V0.2 CAD FK)
     cad_valid = np.isfinite(leg_cad[mask]).all(axis=1)
@@ -285,8 +382,10 @@ def analyze_run(
         },
         "leg_height_comparison": leg_height_cmp,
         "wheel_lag_sysid": wheel_lag_detail,
-        "recommended_wheel_target_delay_steps": rec_delay_steps,
+        "recommended_wheel_target_delay_steps": None,
         "actuator_sysid": actuator_sysid,
+        "actuator_sysid_torque_reference": "fresh_command_before_transmit" if scope == "rl_active" else None,
+        "pd_feedback_alignment_500hz": pd_feedback,
         "ood_alerts": ood_alerts,
         "obs_28_channels": obs_channels,
         "recommendations": recommendations,
@@ -360,8 +459,8 @@ def _write_report_html(
         ("机体角速度与指令 [rad/s]", ["wx", "wy", "wz", "cmd_wz"]),
         ("腿高 MCU vs CAD [m]", ["cmd_height", "leg_h_mcu_L", "leg_h_mcu_R", "leg_h_cad_L", "leg_h_cad_R"]),
         ("腿关节实测力矩 [N·m]", [f"tau_meas_{m}" for m in MOTOR_NAMES[:4]]),
-        ("腿关节预期 PD 力矩 [N·m]", [f"tau_exp_{m}" for m in MOTOR_NAMES[:4]]),
-        ("驱动轮力矩 实测 vs 预期 [N·m]", ["tau_meas_left_wheel", "tau_meas_right_wheel", "tau_exp_left_wheel", "tau_exp_right_wheel"]),
+        ("腿关节新指令 PD 力矩（未对齐）[N·m]", [f"tau_exp_{m}" for m in MOTOR_NAMES[:4]]),
+        ("驱动轮实测与新指令力矩（未对齐）[N·m]", ["tau_meas_left_wheel", "tau_meas_right_wheel", "tau_exp_left_wheel", "tau_exp_right_wheel"]),
         ("轮速 目标 vs 实测 [rad/s]", ["v_ref_L", "v_meas_L", "v_ref_R", "v_meas_R"]),
         ("策略原始动作", [f"act_{p}" for p in POLICY_JOINT_NAMES]),
     ]
@@ -378,8 +477,8 @@ def _write_report_html(
             "fault_frames": report["fault_frames"],
             "pitch_peak_deg": report["attitude_peaks_deg"]["pitch_abs_max"],
             "roll_peak_deg": report["attitude_peaks_deg"]["roll_abs_max"],
-            "recommended_wheel_delay_steps": report["recommended_wheel_target_delay_steps"],
         },
+        "pd_feedback": report["pd_feedback_alignment_500hz"],
         "ood_alerts": report["ood_alerts"],
         "recommendations": report["recommendations"],
     }
@@ -406,7 +505,12 @@ def print_summary(report: dict[str, Any]) -> None:
             f"dt p99={o5['dt_ms_p99']} ms, lost={o5['total_lost']})"
         )
     print(f"  Leg height MCU vs CAD: {report['leg_height_comparison']}")
-    print(f"  Wheel lag SysID: {report['wheel_lag_sysid']} -> rec delay steps: {report['recommended_wheel_target_delay_steps']}")
+    print(f"  Wheel command-to-motion lag: {report['wheel_lag_sysid']}")
+    if pd := report["pd_feedback_alignment_500hz"]:
+        print(f"  500Hz aligned PD feedback: {pd['rl_active']}")
+        if pd["warning_points"]:
+            max_gap = max(point["aligned_max_leg_gap_nm"] for point in pd["warning_points"])
+            print(f"  Aligned PD warning points: {len(pd['warning_points'])}, maximum leg gap {max_gap:.2f} N·m")
     if report["ood_alerts"]:
         print("  [OOD ALERTS]")
         for a in report["ood_alerts"]:
@@ -430,9 +534,16 @@ def main() -> int:
     parser.add_argument("log_dir", type=Path, help="Recorded deploy log directory")
     parser.add_argument("--replay-bundle", type=Path, help="Optional candidate policy bundle to replay on recorded obs_history")
     parser.add_argument("--no-html", action="store_true", help="Skip generating report.html")
+    parser.add_argument("--source-to-apply-ms", type=int, default=4, help="Assumed delay from source observation to application of the held PD command")
+    parser.add_argument("--feedback-delay-ms", type=int, default=8, help="Assumed delay from MCU PD computation to logged torque feedback")
     args = parser.parse_args()
+    if args.source_to_apply_ms < 0 or args.feedback_delay_ms < 0:
+        parser.error("PD timing assumptions must be nonnegative")
 
-    report = analyze_run(args.log_dir, replay_bundle=args.replay_bundle, write_html=not args.no_html)
+    report = analyze_run(
+        args.log_dir, replay_bundle=args.replay_bundle, write_html=not args.no_html,
+        source_to_apply_ms=args.source_to_apply_ms, feedback_delay_ms=args.feedback_delay_ms,
+    )
     print_summary(report)
     return 0
 
@@ -451,6 +562,7 @@ h1{font-size:19px;margin-bottom:8px} h2{font-size:14px;color:#81d4fa;margin:12px
 <div class="kv" id="summary"></div>
 <h2>OOD 与对齐告警</h2><ul id="ood"></ul>
 <h2>下一轮训练与标定建议</h2><ul id="recs"></ul>
+<section id="pd" hidden><h2>500 Hz PD 力矩时序对齐</h2><p id="pd-timing"></p><ul id="pd-summary"></ul><ul id="pd-events"></ul></section>
 <div id="plots"></div>
 <script>
 const D = __DATA__;
@@ -466,7 +578,20 @@ const fillList = (id, items, empty) => {
   for (const x of items) { const li = document.createElement("li"); li.className = "warn"; li.textContent = x; el.appendChild(li); }
 };
 fillList("ood", D.ood_alerts, "全部 28 维观测均在期望区间内");
-fillList("recs", D.recommendations, "暂未检出明显硬件偏差或饱和问题");
+fillList("recs", D.recommendations, "无自动建议");
+if (D.pd_feedback) {
+  const pd = D.pd_feedback;
+  document.getElementById("pd").hidden = false;
+  document.getElementById("pd-timing").textContent =
+    `按源观测到应用 ${pd.assumed_source_to_apply_ms} ms、PD 到力矩反馈 ${pd.assumed_feedback_delay_ms} ms 的假设估算。`;
+  const summary = (label, s) => `${label} ${s.frames} 帧，腿部最大残差超过 8 N·m 占 ${s.max_leg_gap_gt_8nm_percent}%，腿部指令触及限幅 ${s.leg_command_limit_frames} 帧`;
+  const summaries = [summary("RL 生效", pd.rl_active)];
+  if (pd.height_below_19cm) summaries.push(summary("任一腿低于 19 cm", pd.height_below_19cm));
+  fillList("pd-summary", summaries, "无可对齐样本");
+  fillList("pd-events", pd.warning_points.map(p =>
+    `${p.t_s.toFixed(3)} s，告警点最大腿部力矩差 ${p.fresh_max_leg_gap_nm} → ${p.aligned_max_leg_gap_nm} N·m`
+  ), "无可对齐的 PD 力矩告警点");
+}
 const t = D.t, plotsEl = document.getElementById("plots");
 for (const [label, names] of D.plots) {
   const div = document.createElement("div"); div.className = "plot";

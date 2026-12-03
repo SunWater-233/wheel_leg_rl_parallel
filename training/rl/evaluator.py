@@ -12,22 +12,23 @@ from tasks.locomotion_env import WheelLegLocomotionEnv
 
 
 def attach_local_view(env, live_view, camera, fps):
-    viewer = env.scene.viewer
-    update_viewer = viewer.update
+    viewer = env.scene.viewer if camera is not None else None
+    if viewer is not None:
+        update_viewer = viewer.update
 
-    def refresh_viewer(*args, **kwargs):
-        nonlocal viewer
-        if viewer is None:
-            return
-        try:
-            update_viewer(*args, **kwargs)
-        except gs.GenesisException as error:
-            if str(error) != "Viewer closed.":
-                raise
-            viewer = None
+        def refresh_viewer(*args, **kwargs):
+            nonlocal viewer
+            if viewer is None:
+                return
+            try:
+                update_viewer(*args, **kwargs)
+            except gs.GenesisException as error:
+                if str(error) != "Viewer closed.":
+                    raise
+                viewer = None
 
-    # Genesis also calls update from its geometry setters when a robot resets.
-    viewer.update = refresh_viewer
+        # Genesis also calls update from its geometry setters when a robot resets.
+        viewer.update = refresh_viewer
     env_zero = (0,)
     start_x, start_y = env.robot.get_pos(env_zero)[0, :2].tolist()
     speed, yaw = env.commands[0, :2].tolist()
@@ -38,7 +39,8 @@ def attach_local_view(env, live_view, camera, fps):
     def show_terrain():
         terrain = env.terrain_description()
         live_view.set_terrain(terrain)
-        camera.show_terrain(terrain)
+        if camera is not None:
+            camera.show_terrain(terrain)
 
     show_terrain()
 

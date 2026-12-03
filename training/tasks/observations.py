@@ -6,6 +6,8 @@ from genesis.utils.geom import inv_transform_by_quat
 from tensordict import TensorDict
 import torch
 
+from tasks.commands.special_mode import precision_turn
+
 
 def leg_projections(env, gravity):
     """Return leg heights and signed wheel offsets ahead of each hip."""
@@ -113,6 +115,21 @@ def build_locomotion_observations(env, lin_vel, ang_vel, gravity):
                 for delay in (env.leg_delay_steps, env.wheel_delay_steps, env.imu_obs_delay_steps)
             ]
             observations["rma_factors"] = torch.cat((env.rma_dynamics, *delays), dim=1)
+            if getattr(env, "rma_mode", "off") == "finetune":
+                turn = (env.surface == 0) & precision_turn(env.commands)
+                terrain = env.rma_recovery_surfaces[env.surface]
+                parked = (
+                    (env.surface == 0)
+                    & (env.commands[:, 0].abs() < 0.04) & (env.goals[:, 0].abs() <= 0.04)
+                    & (env.commands[:, 1].abs() < 0.05) & (env.goals[:, 1].abs() <= 0.05)
+                )
+                impact = env.leg_roll_impact
+                if impact is not None:
+                    no_impact = impact.recovery == 0
+                    turn &= no_impact
+                    terrain &= no_impact
+                    parked &= no_impact
+                observations["rma_action_mask"] = torch.stack((turn, terrain, parked), dim=1)
     return TensorDict(observations, batch_size=[env.num_envs])
 
 

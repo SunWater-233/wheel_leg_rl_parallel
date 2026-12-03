@@ -13,6 +13,7 @@ from scipy.signal import welch
 from configs.schema import TRAINING_DIR
 from eval.harness import configure_eval_locomotion, load_eval_batch, load_eval_policies
 from eval.hardware_parking import WINDOW_SECONDS, parking_signal_metrics
+from eval.paired_domains import pair_delays, pair_dynamics
 from tasks.locomotion_env import WheelLegLocomotionEnv
 
 
@@ -22,6 +23,7 @@ PUSH_AT_S = 10.0
 PUSH_DURATION_S = 0.12
 HEIGHT_M = 0.20
 CASES = tuple(product((0.0, 0.30, -0.30), (0.0, 12.0, -12.0)))
+PAIRED_CASES = ((0.0, 12.0), (0.35, -12.0))
 
 
 class ParkingEvalEnv(WheelLegLocomotionEnv):
@@ -56,19 +58,27 @@ def compare(args):
     locomotion = task["locomotion"]
     configure_eval_locomotion(locomotion, batch)
     locomotion["low_recovery"]["flat_episode_fraction"] = 0.0
-    task["domain_randomization"]["enabled"] = False
+    domains = args.paired_domains
+    task["domain_randomization"]["enabled"] = domains > 0
+    if domains:
+        task["domain_randomization"]["nominal_probability"] = 0.0
     if args.timing_profile == "upper":
         for key in ("leg_target_delay_steps", "wheel_target_delay_steps_range",
                     "imu_obs_delay_steps", "leg_target_lpf_tau_s"):
             bounds = locomotion[key]
             if bounds:
                 locomotion[key] = [bounds[-1], bounds[-1]]
-    trials = tuple(product(batch.paths, CASES))
+    cases = tuple(case for case in PAIRED_CASES for _ in range(domains)) if domains else CASES
+    trials = tuple(product(batch.paths, cases))
     count = len(trials)
     env = ParkingEvalEnv(
         TRAINING_DIR / run["model"], count, episode_seconds=APPROACH_S + PARK_S + 1.0, task_config=task
     )
+    if domains:
+        pair_dynamics(env, domains, count // domains)
     env.begin_demo(HEIGHT_M, "flat")
+    if domains:
+        pair_delays(env, domains, count // domains)
     policies = load_eval_policies(env, batch)
     approach = env.commands.new_tensor([case[0] for _, case in trials])
     push_force = env.commands.new_tensor([case[1] for _, case in trials])
@@ -87,7 +97,7 @@ def compare(args):
         env._advance_commands(velocity, angular_velocity)
         obs = env.get_observations()
         actions = torch.cat([
-            policy(obs[i * len(CASES):(i + 1) * len(CASES)]) for i, policy in enumerate(policies)
+            policy(obs[i * len(cases):(i + 1) * len(cases)]) for i, policy in enumerate(policies)
         ])
         _, _, done, extras = env.step(actions)
         failed |= done | extras["fallen"]
@@ -122,12 +132,15 @@ def compare(args):
             "failed": fall,
             "net_position_m": None if fall else float(delta[-1]),
             "peak_displacement_m": None if fall else float(abs(delta[reference:]).max()),
+            "post_push_4s_abs_m": None if fall or force == 0.0 else float(abs(delta[recovery_window.stop - 1])),
             "wheel_6_8hz_rms_m_s": None if fall else band_rms(wheels[clean_window], dt),
             "pitch_rate_6_8hz_rms_rad_s": None if fall else band_rms(pitch_rate[clean_window], dt),
             "push_recovery_s": None if fall or force == 0.0 else recovery_time(delta, velocity, push_end, dt),
             "push_pitch_rate_4s_6_8hz_rms_rad_s": recovery_pitch_band,
             **{name: None if fall else value for name, value in matched_metrics.items()},
         })
+        if domains:
+            rows[-1]["domain_slot"] = index % domains
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", newline="", encoding="utf-8") as output:
         writer = csv.DictWriter(output, fieldnames=rows[0].keys())
@@ -143,8 +156,14 @@ def main():
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--timing-profile", choices=("nominal", "upper"), default="nominal",
                         help="Use midpoint timing or the upper end of the training timing ranges")
+    parser.add_argument("--paired-domains", type=int, default=0,
+                        help="Repeat stopped and braking push cases in this many matched randomized domains per policy")
+    parser.add_argument("--seed", type=int, help="Default seed is 271 for nominal tests and 1907 for paired domains")
     args = parser.parse_args()
-    gs.init(backend=gs.cuda if args.backend == "cuda" else gs.cpu, seed=271, logging_level="warning")
+    if args.paired_domains < 0:
+        parser.error("--paired-domains must be nonnegative")
+    seed = args.seed if args.seed is not None else 1907 if args.paired_domains else 271
+    gs.init(backend=gs.cuda if args.backend == "cuda" else gs.cpu, seed=seed, logging_level="warning")
     try:
         compare(args)
     finally:

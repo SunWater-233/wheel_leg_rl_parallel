@@ -28,6 +28,21 @@ def band_rms(values, dt, fmin, fmax):
     return float(np.sqrt(density[selected].sum() * (frequencies[1] - frequencies[0])))
 
 
+def set_timing_profile(locomotion, profile):
+    if profile == "hw20ms":
+        locomotion["wheel_target_delay_steps"] = 10
+        locomotion["wheel_target_delay_steps_range"] = [10, 10]
+        locomotion["leg_target_delay_steps"] = [10, 10]
+        locomotion["leg_target_lpf_tau_s"] = [0.012, 0.012]
+        locomotion["imu_obs_delay_steps"] = [3, 3]
+    elif profile == "upper":
+        for key in ("leg_target_delay_steps", "wheel_target_delay_steps_range",
+                    "imu_obs_delay_steps", "leg_target_lpf_tau_s"):
+            bounds = locomotion[key]
+            if bounds:
+                locomotion[key] = [bounds[-1], bounds[-1]]
+
+
 @torch.inference_mode()
 def compare(args):
     batch = load_eval_batch(args.checkpoints, require_same_model=True)
@@ -37,18 +52,7 @@ def compare(args):
     configure_eval_locomotion(locomotion, batch)
     locomotion["low_recovery"]["flat_episode_fraction"] = 0.0
     task["domain_randomization"]["enabled"] = False
-    if args.timing_profile == "hw20ms":
-        locomotion["wheel_target_delay_steps"] = 10
-        locomotion["wheel_target_delay_steps_range"] = [10, 10]
-        locomotion["leg_target_delay_steps"] = [10, 10]
-        locomotion["leg_target_lpf_tau_s"] = [0.012, 0.012]
-        locomotion["imu_obs_delay_steps"] = [3, 3]
-    elif args.timing_profile == "upper":
-        for key in ("leg_target_delay_steps", "wheel_target_delay_steps_range",
-                    "imu_obs_delay_steps", "leg_target_lpf_tau_s"):
-            bounds = locomotion[key]
-            if bounds:
-                locomotion[key] = [bounds[-1], bounds[-1]]
+    set_timing_profile(locomotion, args.timing_profile)
 
     trials = tuple(product(batch.paths, YAW_RATES))
     count = len(trials)

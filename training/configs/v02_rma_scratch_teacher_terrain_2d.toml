@@ -1,0 +1,8 @@
+extends = "v02_rma_scratch_teacher_terrain_2c.toml"
+
+[task.locomotion.terrain_commands]
+straight_bar_fraction = 1.0
+low_stair_fraction = 0.50
+
+[task.locomotion.terrain_curriculum]
+staged_bars = true

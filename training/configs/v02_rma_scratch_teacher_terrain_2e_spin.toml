@@ -1,0 +1,4 @@
+extends = "v02_rma_scratch_teacher_terrain_2e.toml"
+
+[task.scut_rough_reward.regularization]
+bar_unloaded_wheel_spin_extra_weight = 0.005

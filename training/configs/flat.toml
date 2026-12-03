@@ -29,6 +29,7 @@ yaw_reward_weight = 1.0      # 转向角速度跟踪的指数奖励权重
 yaw_error_clip = 0.8         # 计算指数奖励时，转向角速度误差的绝对值最多按此值计，单位为弧度/秒
 yaw_error_width = 0.25       # 转向角速度跟踪的指数奖励宽度
 yaw_error_scale = 0.5        # 转向角速度误差先乘此值再平方扣分
+flat_precision_yaw_weight = 0.0   # 平地中低速原地回转的稳态角速度误差代价
 spin_yaw_threshold = 0.0     # 大于 0 时，转向指令绝对值超过此阈值的陀螺模式改用 spin_yaw_error_scale，单位为弧度/秒
 spin_yaw_error_scale = 0.18  # 高速小陀螺模式下的转向误差平方扣分尺度
 standing_drift_weight = 1.0  # 纵向速度指令按零速跟踪时，惩罚车身在水平面上漂移
@@ -54,6 +55,8 @@ use_projected_leg_height = false # 平地轮腿跟踪髋关节到轮心的矢状
 height_error_clip = 0.15     # 计算指数奖励时，高度误差的绝对值最多按此值计，单位为米
 height_error_width = 0.001   # 车身高度跟踪的指数奖励宽度
 height_error_scale = 10.0    # 地面高度误差先乘此值再平方扣分
+flat_leg_drop_scale = 0.025  # 平地着地单腿相对指令高度塌陷的归一化尺度，单位为米
+flat_leg_drop_weight = 0.0   # 平地常驻单腿塌陷惩罚，权重为 0 时关闭
 
 # 抑制动作抖动、过快的关节运动和左右轮前后错位。
 [task.scut_rough_reward.motion]
@@ -75,6 +78,7 @@ torque_weight = 1e-5                          # 所有执行器力矩平方惩�
 wheel_power_weight = 1e-5                     # 各轮输出的正机械功率相加后扣分，此项控制扣分权重
 unloaded_wheel_force_threshold = 5.0          # 单轮接触力低于此值时视为离地卸载，单位为牛
 unloaded_wheel_spin_weight = 0.005            # 卸载单轮轮速偏离目标线速度对应轮速的平方惩罚权重
+bar_unloaded_wheel_spin_extra_weight = 0.0    # Additional unloaded-wheel regularization on isolated bars.
 vertical_velocity_weight = 0.5                # 车身上下运动速度的平方惩罚权重
 body_angular_velocity_weight = 0.05           # 车身俯仰和横滚角速度的平方惩罚权重
 nonwheel_contact_force_threshold = 3.0        # 非轮子部件的接触力超过此值时计为碰撞，单位为牛
@@ -305,6 +309,9 @@ acceleration = 8.0                 # m/s², applied to both ramps
 
 # 华南虎风格分地形指令采样（TerrainCommandManager）：允许在坡道/粗糙路/凸条/台阶上覆盖全速、转向、刹停与旋转。
 [task.locomotion.terrain_commands]
+straight_bar_fraction = 0.0       # Fraction of bars episodes with one direction, speed and leg height throughout.
+straight_bar_heights = []
+low_stair_fraction = 0.0          # Fraction of stairs and high inverse stairs with fixed low-height cruise.
 enabled = false
 fast_forward_range = [0.45, 2.35]   # 坡道、凹坡、粗糙路、错位凸条、减速带等赛道的巡航速度绝对值范围 (m/s)
 hard_forward_range = [0.45, 1.65]   # 6cm 横条、单侧凸条、台阶等高难赛道的巡航速度绝对值范围 (m/s)
@@ -320,6 +327,9 @@ engage_x = 3.3                      # 进入 |x| <= engage_x 障碍核心区前�
 
 # 华南虎风格按环境自适应地形难度课程（0 -> 1 -> 2 逐级晋升，满级后按权重全档位混采防遗忘）。
 [task.locomotion.terrain_curriculum]
+per_surface_direction = false     # Assign each environment a route and grade its first full crossing.
+staged_bars = false                # Use single, double and full bar courses.
+isolated_bars = false              # Keep the original ridge width and approach, varying only height (4/5/6 cm).
 enabled = false
 promote_distance = 5.8              # 距出生点行进超过此距离且未摔倒时晋升下一难度档位 (m)
 demote_distance = 4.2               # 摔倒且行进不足此距离时降回上一难度档位 (m)
@@ -345,12 +355,30 @@ air_drop_height_range = [0.07, 0.22] # 腾空复位相对站姿的额外离地�
 air_drop_speed_max = 1.8            # 腾空复位初始纵向速度上限 (m/s)
 air_drop_brake_probability = 0.55   # 腾空复位后立即请求刹停到零速的比例
 
+# 短时向下、横滚或组合脉冲，默认关闭以兼容已有训练和评测。
+[task.locomotion.events.leg_roll_impact]
+enabled = false
+interval_seconds = [2.0, 4.5]
+duration_seconds = [0.08, 0.12]
+recovery_seconds = 0.45
+force_n = [60.0, 220.0]
+roll_torque_nm = [8.0, 28.0]
+ramp_updates = 30
+mean_height_weight = 0.9
+loaded_leg_weight = 0.7
+roll_weight = 0.25
+
 # PPO 每轮的采样和保存设置。
 [ppo]
 num_steps_per_env = 24 # 每轮更新前，每个环境采集的仿真步数
 save_interval = 500    # 每隔多少轮保存一次模型检查点
 max_action_std = 0.0   # 每个动作探索标准差的上限，0 表示沿用 PPO 默认行为
 init_checkpoint_min_std = 0.0 # 使用 --init-checkpoint 迁移训练时探索标准差的下限，0 表示保持检查点原值
+
+[ppo.rma]
+teacher_lr_scale = 20.0        # Teacher 编码器的 PPO 学习率相对主干的倍率
+teacher_context_lr_scale = 10.0 # Teacher 阶段 Actor 上下文列的更新倍率
+adapter_action_weight = 0.0      # 联合微调时让 Student 潜变量补齐指定工况的动作差异
 
 [ppo.policy]
 actor_hidden_dims = [256, 128, 64]  # 动作网络各隐藏层的神经元数量

@@ -84,11 +84,12 @@ def load_config(path=None):
     return _merge_config(_load_toml_with_extends(path))
 
 
-def runner_config(ppo, *, actor_true_forward_speed=False, actor_history_steps=1):
+def runner_config(ppo, *, actor_true_forward_speed=False, actor_history_steps=1, rma_mode="off"):
     # RSL-RL removes class names and alters the configuration it receives.
     config = deepcopy(ppo)
     config.pop("max_action_std", None)
     config.pop("init_checkpoint_min_std", None)
+    rma = config.pop("rma", {})
     config["obs_groups"] = {"policy": ["policy"], "critic": ["critic"]}
     if actor_true_forward_speed:
         config["obs_groups"]["policy"].append("body_forward_speed")
@@ -96,6 +97,8 @@ def runner_config(ppo, *, actor_true_forward_speed=False, actor_history_steps=1)
         config["obs_groups"]["policy"].append("policy_history")
     config["policy"]["class_name"] = "ActorCritic"
     config["algorithm"]["class_name"] = "PPO"
+    if rma_mode != "off":
+        config["algorithm"].update(rma)
     symmetry = config["algorithm"].pop("symmetry", None)
     if symmetry and symmetry.get("enabled", False):
         config["algorithm"]["symmetry_cfg"] = {

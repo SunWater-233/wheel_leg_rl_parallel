@@ -66,7 +66,7 @@ def validate_scut_reward(reward):
         "tracking": {
             "forward_error_width", "yaw_error_width", "pitch_width", "roll_width",
             "tilt_speed_width", "height_error_width", "ground_pitch_error_scale", "ground_pitch_rate_scale",
-            "flat_roll_error_scale", "flat_roll_rate_scale",
+            "flat_roll_error_scale", "flat_roll_rate_scale", "flat_leg_drop_scale",
         },
         "braking": {"pitch_rate_scale", "recovery_pitch_scale", "recovery_speed_scale", "distance_scale"},
         "flat_start_stop": {"launch_reverse_scale", "launch_window_seconds", "park_position_scale",
@@ -170,6 +170,21 @@ def _validate_terrain_settings(task, locomotion):
 
 def _validate_command_and_event_settings(task, locomotion):
     terrain_cmds = locomotion["terrain_commands"]
+    straight_fraction = terrain_cmds["straight_bar_fraction"]
+    straight_heights = terrain_cmds["straight_bar_heights"]
+    if not 0 <= straight_fraction <= 1:
+        raise ValueError("terrain_commands.straight_bar_fraction must be in [0, 1]")
+    height_low, height_high = locomotion["height_range"]
+    if any(type(h) not in (int, float) or not height_low <= h <= height_high for h in straight_heights):
+        raise ValueError("terrain_commands.straight_bar_heights must fit height_range")
+    if straight_fraction:
+        if (not terrain_cmds["enabled"] or locomotion["terrain"] != "scut_ground"
+                or not locomotion["scut_ground_bars_fraction"] or not straight_heights):
+            raise ValueError("Straight bars require SCUT ground bars, terrain commands and leg height levels")
+        speeds = locomotion["scut_ground_bars_speed_levels"]
+        low, high = task["forward_command"]
+        if not speeds or max(speeds) > min(-low, high):
+            raise ValueError("Straight bar speeds must be available in both command directions")
     if terrain_cmds["enabled"]:
         if not (locomotion["enabled"] and locomotion["terrain_traversal"]):
             raise ValueError("terrain_commands requires enabled terrain_traversal")
@@ -198,6 +213,23 @@ def _validate_command_and_event_settings(task, locomotion):
             raise ValueError("terrain_commands.engage_x must be positive")
 
     curriculum = locomotion["terrain_curriculum"]
+    low_stair_fraction = terrain_cmds["low_stair_fraction"]
+    if not 0.0 <= low_stair_fraction <= 1.0:
+        raise ValueError("terrain_commands.low_stair_fraction must be in [0, 1]")
+    if low_stair_fraction and (
+        not terrain_cmds["enabled"] or locomotion["terrain"] != "scut_ground"
+        or not height_low <= 0.18 <= height_high or min(-task["forward_command"][0], task["forward_command"][1]) < 0.65
+    ):
+        raise ValueError("Low stair rehearsal requires SCUT ground, terrain commands and ±0.65 m/s at 0.18 m")
+    if curriculum["staged_bars"] and (not curriculum["per_surface_direction"] or straight_fraction != 1.0):
+        raise ValueError("Staged bars require the directional curriculum and straight commands on all bars")
+    if curriculum["isolated_bars"] and not curriculum["staged_bars"]:
+        raise ValueError("Isolated bars require the staged bars curriculum")
+    if (task["scut_rough_reward"]["regularization"]["bar_unloaded_wheel_spin_extra_weight"]
+            and not curriculum["isolated_bars"]):
+        raise ValueError("The extra bar wheel-spin penalty requires isolated bars")
+    if curriculum["per_surface_direction"] and (not curriculum["enabled"] or locomotion["terrain"] != "scut_ground"):
+        raise ValueError("Per-surface directional grading requires the SCUT ground terrain curriculum")
     if curriculum["enabled"]:
         if not (locomotion["enabled"] and locomotion["terrain_traversal"]):
             raise ValueError("terrain_curriculum requires enabled terrain_traversal")
@@ -230,6 +262,19 @@ def _validate_command_and_event_settings(task, locomotion):
         drop_low, drop_high = validate_range(events, "air_drop_height_range")
         if drop_low < 0.0 or drop_high > 0.45:
             raise ValueError("events.air_drop_height_range must be within [0, 0.45] m")
+
+    impact = events["leg_roll_impact"]
+    if impact["enabled"]:
+        if not events["enabled"]:
+            raise ValueError("leg_roll_impact requires enabled events")
+        for name in ("interval_seconds", "duration_seconds", "force_n", "roll_torque_nm"):
+            if validate_range(impact, name)[0] <= 0.0:
+                raise ValueError(f"leg_roll_impact.{name} must be positive")
+        for name in ("recovery_seconds", "mean_height_weight", "loaded_leg_weight", "roll_weight"):
+            if not isfinite(impact[name]) or impact[name] < 0.0:
+                raise ValueError(f"leg_roll_impact.{name} must be finite and nonnegative")
+        if impact["ramp_updates"] < 1:
+            raise ValueError("leg_roll_impact.ramp_updates must be at least one")
 
     special = locomotion["special_mode_commands"]
     start_stop = special["start_stop"]
@@ -341,6 +386,12 @@ def validate_ppo(ppo):
     init_min_std = ppo["init_checkpoint_min_std"]
     if not isfinite(init_min_std) or init_min_std < 0.0:
         raise ValueError("ppo.init_checkpoint_min_std must be finite and nonnegative")
+    for name, scale in ppo["rma"].items():
+        if name == "adapter_action_weight":
+            if not isfinite(scale) or scale < 0.0:
+                raise ValueError(f"ppo.rma.{name} must be finite and nonnegative")
+        elif not isfinite(scale) or scale <= 0.0:
+            raise ValueError(f"ppo.rma.{name} must be finite and positive")
     for name in ("num_learning_epochs", "num_mini_batches"):
         if ppo["algorithm"][name] <= 0:
             raise ValueError(f"ppo.algorithm.{name} must be positive")
@@ -427,6 +478,8 @@ def validate_settings(settings):
     tracking = task["scut_rough_reward"]["tracking"]
     if (tracking["flat_roll_error_weight"] or tracking["flat_roll_rate_weight"]) and not locomotion["enabled"]:
         raise ValueError("The flat-specific roll reward requires enabled locomotion")
+    if tracking["flat_leg_drop_weight"] and not locomotion["enabled"]:
+        raise ValueError("The flat-specific leg-drop reward requires enabled locomotion")
     for name in ("leg_torque_limit", "wheel_torque_limit"):
         limit = locomotion[name]
         if not isfinite(limit) or limit <= 0:

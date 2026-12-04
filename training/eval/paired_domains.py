@@ -29,10 +29,22 @@ def pair_dynamics(env, cases_per_policy, policies):
         value = getattr(env, name, None)
         if value is not None:
             value.copy_(pair(value))
+    actuator = getattr(env, "leg_actuator", None)
+    if actuator is not None:
+        for value in (actuator.kp, actuator.kv):
+            value.copy_(pair(value))
+    transmission = getattr(env, "wheel_transmission", None)
+    if transmission is not None:
+        for value in (transmission.half_gap, transmission.gain, transmission.dt_over_inertia):
+            value.copy_(pair(value))
 
 
 def pair_delays(env, cases_per_policy, policies):
     for name in ("leg_delay_steps", "wheel_delay_steps", "imu_obs_delay_steps", "leg_lpf_alpha"):
         value = getattr(env, name, None)
         if value is not None:
+            value.copy_(value[:cases_per_policy].repeat((policies,) + (1,) * (value.ndim - 1)))
+    actuator = getattr(env, "leg_actuator", None)
+    if actuator is not None:
+        for value in (actuator.alpha, actuator.fb_delay, actuator.vel_delay):
             value.copy_(value[:cases_per_policy].repeat((policies,) + (1,) * (value.ndim - 1)))

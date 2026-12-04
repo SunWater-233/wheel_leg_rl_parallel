@@ -25,6 +25,8 @@ class FlatEnv(VecEnv):
     leg_target_lpf_tau_range = None
     wheel_target_delay_range = None
     imu_obs_delay_range = None
+    leg_actuator = None
+    wheel_transmission = None
     leg_signs = (1.0, 1.0, 1.0, 1.0)
     wheel_signs = (1.0, 1.0)
 
@@ -274,8 +276,20 @@ class FlatEnv(VecEnv):
     def _apply_controls(self, actions):
         self._drive(actions)
         wheel_target = (actions[:, 4:] * 10.0).clamp(-self.wheel_target_limit, self.wheel_target_limit)
-        self.robot.control_dofs_velocity(wheel_target * self.wheel_direction, self.wheel_dofs)
+        if self.wheel_transmission is None:
+            self.robot.control_dofs_velocity(wheel_target * self.wheel_direction, self.wheel_dofs)
+        else:
+            self.wheel_transmission.target.copy_(wheel_target)
         return actions
+
+    def _physics_step(self):
+        if self.leg_actuator is not None:
+            self.leg_actuator.apply()
+        if self.wheel_transmission is not None:
+            self.wheel_transmission.apply()
+        self._apply_springs()
+        self._apply_external_wrench()
+        self.scene.step(update_visualizer=self.step_visualizer)
 
     def _effective_recorded_actions(self, actions):
         return actions
@@ -320,9 +334,7 @@ class FlatEnv(VecEnv):
                     self._apply_controls(self._filter_leg_actions(self._select_delayed_actions(actions, substep)))
                 elif substep in self._action_update_substeps:
                     self._apply_controls(self._select_delayed_actions(actions, substep))
-                self._apply_springs()
-                self._apply_external_wrench()
-                self.scene.step(update_visualizer=self.step_visualizer)
+                self._physics_step()
                 if self._imu_ang_buf is not None and substep >= self._imu_capture_start:
                     slot = self.decimation - 1 - substep
                     quat = self.robot.get_quat().contiguous()
@@ -334,9 +346,7 @@ class FlatEnv(VecEnv):
             for substep in range(self.decimation):
                 wheel_act = self.last_actions[:, 4:] if substep < delay else actions[:, 4:]
                 self._apply_controls(self._filter_leg_actions(torch.cat((actions[:, :4], wheel_act), dim=1)))
-                self._apply_springs()
-                self._apply_external_wrench()
-                self.scene.step(update_visualizer=self.step_visualizer)
+                self._physics_step()
                 if self._imu_ang_buf is not None and substep >= self._imu_capture_start:
                     slot = self.decimation - 1 - substep
                     quat = self.robot.get_quat().contiguous()
@@ -352,9 +362,7 @@ class FlatEnv(VecEnv):
             for substep in range(self.decimation):
                 if substep == delay:
                     actions = self._apply_controls(actions)
-                self._apply_springs()
-                self._apply_external_wrench()
-                self.scene.step(update_visualizer=self.step_visualizer)
+                self._physics_step()
                 if self._imu_ang_buf is not None and substep >= self._imu_capture_start:
                     slot = self.decimation - 1 - substep
                     quat = self.robot.get_quat().contiguous()

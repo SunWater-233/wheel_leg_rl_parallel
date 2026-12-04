@@ -1,0 +1,42 @@
+extends = "v02_rma_scratch_finetune_park_calm_bonus.toml"
+
+# Full-actor RMA finetune from m149 under real-identified 500 Hz pure-torque leg actuator lag:
+# - Unfreezes the full 4-layer actor (no RollHistoryTuning column freeze) so hidden layers can
+#   co-adapt smooth 8-16 Hz leg command damping while keeping 1-3 Hz recovery fast.
+# - Spans zero-lag through real hardware lag (tau_lpf in [0, 11] ms, fb [0, 2], vel [0, 3])
+#   so both nominal Genesis suites and real-hardware 8 ms torque-LPF dynamics are covered.
+# - Raises leg_action_curvature_weight (sin^4 high-pass penalty: ~0 at 0-2 Hz, strong at 10-15 Hz)
+#   and combines general disturbance coverage (leg_roll_impact + angular kicks + support_power_weight)
+#   while preserving 100% of park_calm_bonus, flat/yaw/braking/terrain/low_recovery objectives.
+[task.locomotion]
+leg_target_delay_steps = [4, 14]
+leg_target_lpf_tau_s = [0.0, 0.0]
+leg_torque_lpf_tau_s = [0.0, 0.011]
+leg_fb_delay_steps = [0, 2]
+leg_vel_delay_steps = [0, 3]
+
+[task.scut_rough_reward.motion]
+leg_action_curvature_weight = 0.35
+
+[task.locomotion.events.leg_roll_impact]
+enabled = true
+episode_fraction = 0.45
+interval_seconds = [1.5, 3.2]
+duration_seconds = [0.05, 0.16]
+sustained_fraction = 0.35
+sustained_duration_seconds = [0.24, 0.65]
+force_n = [45.0, 220.0]
+roll_torque_nm = [5.0, 28.0]
+horizontal_force_n = 45.0
+angular_kick_rad_s = [0.70, 3.8]
+ramp_updates = 10
+recovery_seconds = 0.64
+support_recovery_weight = 0.85
+support_power_weight = 3.0
+
+[ppo]
+save_interval = 12
+
+[ppo.algorithm]
+learning_rate = 5e-5
+num_mini_batches = 28

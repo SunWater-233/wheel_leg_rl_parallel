@@ -1,0 +1,34 @@
+extends = "v02_rma_scratch_finetune_park_excitation.toml"
+
+# Hardware-aligned stationary stability finetune from m270:
+# Real logs show ~28 ms wheel loop lag (14 substeps), ~0.47 N*m/(rad/s) effective kv,
+# and ~0.8 deg wheel excursion producing a 6.75-7.0 Hz limit cycle (~0.021 rad/s band RMS).
+# Cover that operating point with safety margin in both delay and gear clearance so PPO
+# directly lowers the 5-9 Hz loop gain in wheels and legs while preserving rough terrain.
+[task.locomotion]
+stationary_episode_fraction = 0.55
+leg_target_delay_steps = [5, 15]
+wheel_target_delay_steps_range = [8, 18]
+imu_obs_delay_steps = [1, 6]
+wheel_backlash_deg = [0.0, 1.8]
+
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 0.80
+park_position_scale = 0.04
+park_pitch_rate_weight = 1.80
+park_pitch_rate_scale = 0.025
+park_pitch_band_weight = 1.60
+park_pitch_band_scale = 0.008
+park_leg_curvature_weight = 0.60
+park_wheel_curvature_weight = 0.60
+
+[ppo]
+save_interval = 20
+max_action_std = 0.065
+init_checkpoint_min_std = 0.04
+
+[ppo.algorithm]
+learning_rate = 5e-5
+schedule = "adaptive"
+clip_param = 0.15
+desired_kl = 0.01

@@ -70,7 +70,8 @@ def validate_scut_reward(reward):
         },
         "braking": {"pitch_rate_scale", "recovery_pitch_scale", "recovery_speed_scale", "distance_scale"},
         "flat_start_stop": {"launch_reverse_scale", "launch_window_seconds", "park_position_scale",
-                            "park_pitch_rate_scale", "park_pitch_band_scale", "park_entry_speed"},
+                            "park_pitch_rate_scale", "park_pitch_band_scale", "park_entry_speed",
+                            "park_calm_pitch_scale", "park_calm_band_scale", "park_calm_wheel_scale"},
         "airborne": {"wheel_torque_scale", "wheel_speed_scale", "centering_width"},
     }
     for section, settings in reward.items():
@@ -241,6 +242,11 @@ def _validate_command_and_event_settings(task, locomotion):
             raise ValueError("terrain_curriculum.max_level_weights requires 3 nonnegative weights with positive sum")
 
     events = locomotion["events"]
+    park_pitch_torque = events["park_pitch_torque_nm"]
+    if not isfinite(park_pitch_torque) or park_pitch_torque < 0.0:
+        raise ValueError("events.park_pitch_torque_nm must be finite and nonnegative")
+    if park_pitch_torque and not (events["enabled"] and locomotion["learned_parking"]):
+        raise ValueError("events.park_pitch_torque_nm requires enabled events and learned parking")
     if events["enabled"]:
         if not locomotion["enabled"]:
             raise ValueError("events requires enabled locomotion")
@@ -267,14 +273,23 @@ def _validate_command_and_event_settings(task, locomotion):
     if impact["enabled"]:
         if not events["enabled"]:
             raise ValueError("leg_roll_impact requires enabled events")
-        for name in ("interval_seconds", "duration_seconds", "force_n", "roll_torque_nm"):
+        for name in ("interval_seconds", "duration_seconds", "force_n", "roll_torque_nm",
+                     "sustained_duration_seconds"):
             if validate_range(impact, name)[0] <= 0.0:
                 raise ValueError(f"leg_roll_impact.{name} must be positive")
-        for name in ("recovery_seconds", "mean_height_weight", "loaded_leg_weight", "roll_weight"):
+        for name in ("recovery_seconds", "mean_height_weight", "loaded_leg_weight", "roll_weight",
+                     "horizontal_force_n", "support_recovery_weight", "support_power_weight"):
             if not isfinite(impact[name]) or impact[name] < 0.0:
                 raise ValueError(f"leg_roll_impact.{name} must be finite and nonnegative")
         if impact["ramp_updates"] < 1:
             raise ValueError("leg_roll_impact.ramp_updates must be at least one")
+        for name in ("episode_fraction", "sustained_fraction"):
+            if not 0.0 <= impact[name] <= 1.0:
+                raise ValueError(f"leg_roll_impact.{name} must be in [0, 1]")
+        if validate_range(impact, "angular_kick_rad_s")[0] < 0.0:
+            raise ValueError("leg_roll_impact.angular_kick_rad_s must be nonnegative")
+        if impact["support_power_weight"] and not impact["support_recovery_weight"]:
+            raise ValueError("leg_roll_impact.support_power_weight requires support_recovery_weight")
 
     special = locomotion["special_mode_commands"]
     start_stop = special["start_stop"]
@@ -387,11 +402,22 @@ def validate_ppo(ppo):
     if not isfinite(init_min_std) or init_min_std < 0.0:
         raise ValueError("ppo.init_checkpoint_min_std must be finite and nonnegative")
     for name, scale in ppo["rma"].items():
-        if name == "adapter_action_weight":
+        if name == "support_only_updates":
+            continue
+        if name == "support_tune_scope":
+            if scale not in ("roll_history", "leg_feedback"):
+                raise ValueError("ppo.rma.support_tune_scope must be 'roll_history' or 'leg_feedback'")
+            continue
+        if name in ("adapter_action_weight", "support_retention_weight"):
             if not isfinite(scale) or scale < 0.0:
                 raise ValueError(f"ppo.rma.{name} must be finite and nonnegative")
+        elif name == "support_roll_seed":
+            if not 0.0 <= scale <= 1.0:
+                raise ValueError("ppo.rma.support_roll_seed must be in [0, 1]")
         elif not isfinite(scale) or scale <= 0.0:
             raise ValueError(f"ppo.rma.{name} must be finite and positive")
+    if (ppo["rma"]["support_roll_seed"] or ppo["rma"]["support_only_updates"]) and not ppo["rma"]["support_retention_weight"]:
+        raise ValueError("ppo.rma support tuning options require support_retention_weight")
     for name in ("num_learning_epochs", "num_mini_batches"):
         if ppo["algorithm"][name] <= 0:
             raise ValueError(f"ppo.algorithm.{name} must be positive")
@@ -487,6 +513,10 @@ def validate_settings(settings):
     wheel_armature = locomotion["wheel_armature"]
     if not isfinite(wheel_armature) or wheel_armature < 0.0:
         raise ValueError("task.locomotion.wheel_armature must be finite and nonnegative")
+    if locomotion["wheel_backlash_deg"]:
+        gap_low, _ = validate_range(locomotion, "wheel_backlash_deg")
+        if gap_low < 0.0 or wheel_armature <= 0.0:
+            raise ValueError("wheel_backlash_deg requires nonnegative clearance and positive wheel_armature")
     wheel_delay = locomotion["wheel_target_delay_steps"]
     if type(wheel_delay) is not int or not 0 <= wheel_delay < 10:
         raise ValueError("wheel_target_delay_steps must be an integer from 0 to 9")
@@ -494,8 +524,10 @@ def validate_settings(settings):
         ("leg_target_delay_steps", 19),
         ("wheel_target_delay_steps_range", 19),
         ("imu_obs_delay_steps", 9),
+        ("leg_fb_delay_steps", 6),
+        ("leg_vel_delay_steps", 6),
     ):
-        delay_range = locomotion[delay_name]
+        delay_range = locomotion.get(delay_name, [0, 0])
         if delay_range:
             if (len(delay_range) != 2 or any(type(v) is not int for v in delay_range)
                     or not 0 <= delay_range[0] <= delay_range[1] <= max_delay):
@@ -504,9 +536,11 @@ def validate_settings(settings):
                 )
         elif delay_name != "wheel_target_delay_steps_range":
             raise ValueError(f"task.locomotion.{delay_name} must be two ascending integers in [0, {max_delay}]")
-    lpf_low, lpf_high = validate_range(locomotion, "leg_target_lpf_tau_s")
-    if lpf_low < 0.0 or lpf_high > 0.05:
-        raise ValueError("task.locomotion.leg_target_lpf_tau_s must fit within [0.0, 0.05] s")
+    for lpf_name in ("leg_target_lpf_tau_s", "leg_torque_lpf_tau_s"):
+        if lpf_name in locomotion:
+            lpf_low, lpf_high = validate_range(locomotion, lpf_name)
+            if lpf_low < 0.0 or lpf_high > 0.05:
+                raise ValueError(f"task.locomotion.{lpf_name} must fit within [0.0, 0.05] s")
     for name in ("height_range", "command_seconds", "slope_degrees", "obstacle_height"):
         validate_range(locomotion, name)
     low, high = locomotion["height_range"]

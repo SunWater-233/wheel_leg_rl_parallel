@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -210,6 +210,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--leg-height-source", choices=("mcu", "cad"), help="Override calibration leg_height_source")
     parser.add_argument("--heading-hold", action="store_true", help="Enable host-side heading hold")
+    parser.add_argument(
+        "--parking-wheel-position-scale", type=float, nargs=2, metavar=("LEFT", "RIGHT"),
+        help="Scale wheel angle increments in the learned parking input only",
+    )
     parser.add_argument("--duration", type=float, default=0.0, help="Run seconds; 0 = until Ctrl+C")
     parser.add_argument("--obs-stale-ms", type=float, default=50.0, help="Max observation age before zeroing TX (ms)")
     parser.add_argument("--log-dir", type=Path, help="Explicit output log directory")
@@ -225,29 +229,15 @@ def main() -> int:
 
     bundle = PolicyBundle(args.bundle, backend=args.backend)
     cal = CalibrationConfig.from_json(args.calibration)
-    if args.leg_height_source or args.heading_hold:
-        cal_dict = cal.to_dict()
-        if args.leg_height_source:
-            cal_dict["leg_height_source"] = args.leg_height_source
-        if args.heading_hold:
-            cal_dict["heading_hold"]["enabled"] = True
-        cal = CalibrationConfig(
-            policy_to_firmware_index=tuple(cal_dict["policy_to_firmware_index"]),
-            joint_sign=tuple(cal_dict["joint_sign"]),
-            leg_zero_offset_rad=tuple(cal_dict["leg_zero_offset_rad"]),
-            leg_height_source=cal_dict["leg_height_source"],
-            apply_leg_bias=cal_dict["apply_leg_bias"],
-            apply_friction_circle=cal_dict["apply_friction_circle"],
-            heading_hold_enabled=cal_dict["heading_hold"]["enabled"],
-            heading_hold_gain=cal_dict["heading_hold"]["gain"],
-            heading_hold_deadband_deg=cal_dict["heading_hold"]["deadband_deg"],
-            heading_hold_max_yaw_rate=cal_dict["heading_hold"]["max_yaw_rate"],
-            leg_kp=tuple(cal_dict["pd_gains"]["leg_kp"]),
-            leg_kd=tuple(cal_dict["pd_gains"]["leg_kd"]),
-            wheel_kd=tuple(cal_dict["pd_gains"]["wheel_kd"]),
-            leg_torque_limit=cal_dict["torque_limits_nm"]["leg"],
-            wheel_torque_limit=cal_dict["torque_limits_nm"]["wheel"],
-        )
+    cal = replace(
+        cal,
+        leg_height_source=args.leg_height_source or cal.leg_height_source,
+        heading_hold_enabled=args.heading_hold or cal.heading_hold_enabled,
+        parking_wheel_position_scale=(
+            tuple(args.parking_wheel_position_scale)
+            if args.parking_wheel_position_scale is not None else cal.parking_wheel_position_scale
+        ),
+    )
 
     tag = args.tag or ("dryrun" if args.dry_run else f"scale{int(round(args.gain_scale * 100))}")
     log_dir = args.log_dir or (HOST_DIR / "logs" / f"{datetime.now():%Y%m%d_%H%M%S}_{tag}")

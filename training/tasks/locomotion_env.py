@@ -65,6 +65,8 @@ from tasks.recovery import (
 )
 from tasks.rewards.scut_rough import ScutRoughReward
 from tasks.terrains.course_curriculum import DirectionalCourseCurriculum
+from tasks.leg_actuator import LegTorqueActuator
+from tasks.wheel_backlash import WheelBacklash
 from tasks.terrains import (
     SCUT_GROUND_SINGLE_SIDE_SURFACES,
     TERRAIN_LANES,
@@ -167,6 +169,15 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         init_episode_metrics(self)
         self._init_terrain_state(settings)
         init_events(self, settings)
+        if settings.get("wheel_backlash_deg"):
+            gap_low, gap_high = settings["wheel_backlash_deg"]
+            clearance = self.commands.new_empty((self.num_envs, 2)).uniform_(gap_low, gap_high)
+            self.wheel_transmission = WheelBacklash(self, clearance)
+        tau_lpf = settings.get("leg_torque_lpf_tau_s", (0.0, 0.0))
+        fb_delay = settings.get("leg_fb_delay_steps", (0, 0))
+        vel_delay = settings.get("leg_vel_delay_steps", (0, 0))
+        if any(tau_lpf) or any(fb_delay) or any(vel_delay):
+            self.leg_actuator = LegTorqueActuator(self, tau_lpf, fb_delay, vel_delay)
         self.scut_reward = ScutRoughReward(self, airborne_minimum_height=self.height_low + self.body_height_offset)
 
     def _init_height_and_poses(self, settings):
@@ -575,6 +586,10 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if init_base_vel is not None and (init_base_vel != 0.0).any():
             self.robot.set_dofs_velocity(init_base_vel, self.base_dofs, envs_idx=ids)
 
+        if self.leg_actuator is not None:
+            self.leg_actuator.reset(ids)
+        if self.wheel_transmission is not None:
+            self.wheel_transmission.reset(ids)
         self._reset_delay_buffers(ids)
         if self.heading_hold_enabled:
             actual_yaw = self._yaw_from_quat(qpos[:, self.base_quat])
@@ -792,7 +807,11 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         return targets
 
     def _drive(self, actions):
-        self.robot.control_dofs_position(self._leg_position_targets(actions), self.leg_dofs)
+        targets = self._leg_position_targets(actions)
+        if self.leg_actuator is None:
+            self.robot.control_dofs_position(targets, self.leg_dofs)
+        else:
+            self.leg_actuator.target.copy_(targets)
         self.robot.control_dofs_position(self.gimbal_target, self.gimbal_dofs)
 
     def _effective_recorded_actions(self, actions):
@@ -892,7 +911,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         pitch = torch.atan2(gravity[:, 0], gravity[:, 1:].norm(dim=1))
         joints = self.robot.get_dofs_position(self.action_dofs) * self.action_direction
         wheels = self.robot.get_dofs_velocity(self.wheel_dofs) * (self.wheel_direction * self.wheel_radius)
-        pose = torch.cat((joints[:, 4:], joints[:, :4], pitch[:, None]), dim=1)
+        angle = joints[:, 4:]
+        transmission = getattr(self, "wheel_transmission", None)
+        if transmission is not None:
+            angle = transmission.position
+            wheels = transmission.velocity * self.wheel_radius
+        pose = torch.cat((angle, joints[:, :4], pitch[:, None]), dim=1)
         request = (
             (self.goals[:, 0].abs() <= 0.04) & (self.commands[:, 0].abs() <= 0.04)
             & (self.goals[:, 1].abs() <= 0.05) & (self.commands[:, 1].abs() <= 0.05)

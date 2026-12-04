@@ -1,0 +1,14 @@
+extends = "v02_rma_scratch_finetune_support_roll_history_large.toml"
+
+[task.locomotion.events.leg_roll_impact]
+angular_kick_rad_s = [0.70, 3.8]
+recovery_seconds = 0.64
+support_power_weight = 0.35
+
+[ppo.rma]
+support_retention_weight = 3.0
+support_roll_seed = 0.0
+support_only_updates = true
+
+[ppo.algorithm]
+learning_rate = 6e-5

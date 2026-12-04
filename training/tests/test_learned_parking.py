@@ -51,6 +51,18 @@ class LearnedParkingTests(unittest.TestCase):
         torch.testing.assert_close(mirror["parking_context"][1], context[0, [1, 0, 3, 2, 5, 4, 6, 7]])
         torch.testing.assert_close(mirror["parking_target"][1], obs["parking_target"][0])
 
+    def test_wheel_position_scale_applies_after_unwrap(self):
+        pose = np.array([[3.10, -3.10, 0.0, 0.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+        still_wheels = np.zeros((1, 2), dtype=np.float32)
+        zeros = np.zeros(1, dtype=np.float32)
+        request = np.ones(1, dtype=bool)
+        reference = ParkingReference(np, pose, np.array([4.0, 1.0], dtype=np.float32))
+        for _ in range(20):
+            reference.update(pose, zeros, still_wheels, zeros, request, 0.02)
+        pose[0, :2] = (-3.10, 3.10)
+        context, _ = reference.update(pose, zeros, still_wheels, zeros, request, 0.02)
+        np.testing.assert_allclose(context[0, :2], (2 * np.pi - 6.20) * np.array([4.0, -1.0]), atol=2e-6)
+
     def test_estimator_update_uses_symmetry_augmentation(self):
         from rl.parking_policy import ParkingPPO
 

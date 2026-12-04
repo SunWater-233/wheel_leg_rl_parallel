@@ -62,6 +62,7 @@ flat_leg_drop_weight = 0.0   # 平地常驻单腿塌陷惩罚，权重为 0 时�
 [task.scut_rough_reward.motion]
 action_delta_weight = 0.002           # 惩罚相邻两步动作指令的变化
 leg_action_curvature_weight = 0.005   # 惩罚腿部动作指令的变化幅度忽大忽小或反复变向
+leg_diff_curvature_weight = 0.0       # 仅惩罚左右腿差动(横滚)动作的二阶差分抖动，不影响左右对称俯仰/高度响应
 wheel_action_curvature_weight = 0.001 # 惩罚轮子动作指令的变化幅度忽大忽小或反复变向
 leg_action_overflow_weight = 0.0      # 惩罚腿部原始动作超出 ±0.35 rad 限幅区（防饱和死区与换向滞后）
 leg_acceleration_weight = 1e-7        # 腿部关节加速度平方惩罚的权重
@@ -121,6 +122,10 @@ park_pitch_band_scale = 0.015      # rad/s，7 Hz 附近的驻车俯仰角速度
 park_entry_speed = 0.10            # m/s
 park_leg_curvature_weight = 0.0
 park_wheel_curvature_weight = 0.0
+park_calm_bonus_weight = 0.0       # 驻车静止无抖动正向奖励权重（防逃避驻车门控），0 关闭
+park_calm_pitch_scale = 0.025      # rad/s，驻车全频俯仰角速度正向奖励尺度
+park_calm_band_scale = 0.008       # rad/s，驻车 7 Hz 俯仰角速度正向奖励尺度
+park_calm_wheel_scale = 0.025      # m/s，驻车轮速正向奖励尺度
 
 [task.scut_rough_reward.airborne]
 body_clearance_scan_radius = 0.01            # 取车身下方九个点估算地面高度，采样网格的半宽，单位为米
@@ -218,8 +223,12 @@ actor_history_steps = 1           # 策略观测堆叠的历史帧数（1 表示
 leg_torque_limit = 12.0           # 单个主动腿关节的力矩上限，单位为牛·米
 wheel_torque_limit = 5.0          # 单侧轮端伺服的力矩上限，单位为牛·米
 wheel_armature = 0.0              # 轮端电机转子经减速箱折算到轮轴的等效转动惯量 (kg·m²)，0 表示沿用默认 1e-4
+wheel_backlash_deg = []          # 左右轮各自随机的总齿隙范围（折算到轮端，单位度），留空时用直连轮端 PD
 leg_target_delay_steps = [0, 0]   # 主动腿目标位置指令延迟范围，按 2 ms 物理步计，范围 0-19
 leg_target_lpf_tau_s = [0.0, 0.0] # 主动腿目标一阶低通带宽滞后时间常数范围 (秒，[0, 0.05])，模拟 15-25 Hz 电机/电流环衰减
+leg_torque_lpf_tau_s = [0.0, 0.0] # 主动腿显式纯力矩 PD 输出的一阶力矩滞后时间常数范围 (秒，[0, 0.05])，全 0 时沿用隐式位置 PD
+leg_fb_delay_steps = [0, 0]       # 主动腿显式纯力矩 PD 的关节位置/速度反馈延迟范围，按 2 ms 物理步计，范围 0-6
+leg_vel_delay_steps = [0, 0]      # 主动腿显式纯力矩 PD 的关节速度相对位置额外延迟范围，按 2 ms 物理步计，范围 0-6
 wheel_target_delay_steps = 0      # 轮速目标延迟，按 2 ms 物理步计，最大 9 步
 wheel_target_delay_steps_range = [] # 轮速目标按回合随机延迟范围 [min, max]（按 2 ms 步计，0-19）；留空时沿用 wheel_target_delay_steps
 imu_obs_delay_steps = [0, 0]      # 策略 IMU 观测（角速度与重力投影）延迟范围，按 2 ms 物理步计，范围 0-9
@@ -344,6 +353,7 @@ push_ang_vel_xy = 0.45              # 横滚/俯仰角速度冲击幅值上限 (
 wrench_interval_seconds = [4.0, 8.0] # 持续外力/外力矩重采样周期范围 (s)
 external_force_xyz = [10.0, 10.0, 6.0] # 机身三维持续外力幅值上限 (N)
 external_torque_xyz = [1.2, 1.2, 0.8]  # 机身三维持续外力矩幅值上限 (N·m)
+park_pitch_torque_nm = 0.0           # 已驻车时 5.5–8.5 Hz 俯仰扰动的峰值 (N·m)，0 关闭
 wrench_zero_probability = 0.35      # 持续外力窗口中保持零外力的比例
 reset_roll_pitch_rad = 0.12         # 复位时初始横滚/俯仰角随机扰动上限 (rad)
 reset_yaw_rad = 0.20                # 复位时初始偏航角随机扰动上限 (rad)
@@ -367,6 +377,13 @@ ramp_updates = 30
 mean_height_weight = 0.9
 loaded_leg_weight = 0.7
 roll_weight = 0.25
+episode_fraction = 1.0
+sustained_fraction = 0.0
+sustained_duration_seconds = [0.25, 0.65]
+horizontal_force_n = 0.0
+angular_kick_rad_s = [0.0, 0.0]
+support_recovery_weight = 0.0
+support_power_weight = 0.0
 
 # PPO 每轮的采样和保存设置。
 [ppo]
@@ -379,6 +396,11 @@ init_checkpoint_min_std = 0.0 # 使用 --init-checkpoint 迁移训练时探索�
 teacher_lr_scale = 20.0        # Teacher 编码器的 PPO 学习率相对主干的倍率
 teacher_context_lr_scale = 10.0 # Teacher 阶段 Actor 上下文列的更新倍率
 adapter_action_weight = 0.0      # 联合微调时让 Student 潜变量补齐指定工况的动作差异
+support_retention_weight = 0.0  # 非零时仅微调 Actor 的横滚速率历史权重
+support_roll_seed = 0.0         # 横滚速率历史权重的初始中频衰减量
+support_low_weight = 1.0        # 初始化中保留低频横滚反馈的相对权重
+support_only_updates = false    # Actor 的 PPO 梯度只使用扰动和恢复窗口
+support_tune_scope = "roll_history" # 微调范围：roll_history（仅 5 列 gyro_x 历史）或 leg_feedback（横滚与腿部 16 维历史）
 
 [ppo.policy]
 actor_hidden_dims = [256, 128, 64]  # 动作网络各隐藏层的神经元数量

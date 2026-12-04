@@ -45,7 +45,7 @@ def train(env, options, output, settings, live_view=None):
         runner.current_learning_iteration += 1
         print(f"Resuming at iteration {runner.current_learning_iteration} from {options.resume}", flush=True)
     elif options.init_checkpoint is not None:
-        load_checkpoint(
+        checkpoint_info = load_checkpoint(
             runner,
             options.init_checkpoint,
             load_optimizer=False,
@@ -55,6 +55,9 @@ def train(env, options, output, settings, live_view=None):
             initialize_rma=rma_mode == "teacher",
         )
         runner.current_learning_iteration = 0
+        support = getattr(runner.alg, "support_tuning", None)
+        if support is not None:
+            support.initialize(checkpoint_info.get("support_reference_actor"))
         min_std = settings["ppo"].get("init_checkpoint_min_std", 0.0)
         if min_std > 0.0 and isinstance(getattr(runner.alg.policy, "std", None), torch.nn.Parameter):
             with torch.no_grad():

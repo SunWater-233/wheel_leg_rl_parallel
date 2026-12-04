@@ -1,9 +1,15 @@
-"""External disturbance events: velocity pushes, persistent wrenches, reset perturbations, and air drops."""
+"""External disturbance events for locomotion training."""
+
+from math import pi, tau
 
 import torch
 
 from tasks.randomization.leg_roll_impact import LegRollImpact
 from tasks.terrains.lanes import ScutGroundLanes
+
+
+PARK_PITCH_PERIOD_S = 4.0
+PARK_PITCH_BURST_S = 1.2
 
 
 def quat_mul(q1, q2):
@@ -35,10 +41,16 @@ def init_events(env, settings):
     env.base_dofs = list(env.robot.get_joint("base_link").dofs_idx_local)
     impact = env.events_cfg.get("leg_roll_impact", {})
     env.leg_roll_impact = LegRollImpact(env, impact) if env.events_enabled and impact.get("enabled", False) else None
+    env.park_pitch_wrench = None
     if env.events_enabled:
         env.push_time = env.commands.new_zeros(env.num_envs)
         env.wrench_time = env.commands.new_zeros(env.num_envs)
         env.ext_wrench = env.commands.new_zeros((env.num_envs, 6))
+        if env.events_cfg.get("park_pitch_torque_nm", 0.0):
+            env.park_pitch_wrench = torch.zeros_like(env.ext_wrench)
+            env.park_pitch_frequency = env.commands.new_zeros(env.num_envs)
+            env.park_pitch_offset = torch.zeros_like(env.park_pitch_frequency)
+            env.park_pitch_strength = torch.zeros_like(env.park_pitch_frequency)
 
 
 def sample_event_wrenches(env, ids):
@@ -61,7 +73,8 @@ def sample_event_wrenches(env, ids):
 
 def apply_external_wrench(env):
     if getattr(env, "events_enabled", False) and env.auto_commands:
-        env.robot.control_dofs_force(env.ext_wrench, env.base_dofs)
+        wrench = env.ext_wrench if env.park_pitch_wrench is None else env.park_pitch_wrench
+        env.robot.control_dofs_force(wrench, env.base_dofs)
         if env.leg_roll_impact is not None:
             env.leg_roll_impact.apply()
 
@@ -144,6 +157,12 @@ def reset_event_timers(env, ids):
         env.ext_wrench[ids] = 0.0
     if env.leg_roll_impact is not None:
         env.leg_roll_impact.reset(ids)
+    if env.park_pitch_wrench is not None:
+        draws = torch.rand((3, ids.numel()), device=env.device)
+        env.park_pitch_frequency[ids] = 5.5 + 3.0 * draws[0]
+        env.park_pitch_offset[ids] = PARK_PITCH_PERIOD_S * draws[1]
+        env.park_pitch_strength[ids] = env.events_cfg["park_pitch_torque_nm"] * (0.35 + 0.65 * draws[2])
+        env.park_pitch_wrench[ids] = env.ext_wrench[ids]
 
 
 def apply_air_drop_braking(env, ids, air_drop_rows, air_drop_vel):
@@ -191,3 +210,23 @@ def step_events(env, done, wheel_contacts):
     due_wrench = ((env.wrench_time <= 0.0) & ~done).nonzero(as_tuple=True)[0]
     if due_wrench.numel():
         sample_event_wrenches(env, due_wrench)
+    if env.park_pitch_wrench is not None:
+        update_parking_pitch_wrench(env, active_env, wheel_contacts)
+
+
+def update_parking_pitch_wrench(env, active, wheel_contacts):
+    """Excite the measured parking frequency band while preserving normal disturbances."""
+    elapsed = env.episode_length_buf * env.control_dt
+    burst_time = (elapsed + env.park_pitch_offset) % PARK_PITCH_PERIOD_S
+    eligible = (
+        active & env.parking_reference.valid & wheel_contacts.all(dim=1) & (env.surface == 0)
+        & (env.goals[:, 0].abs() <= 0.04) & (env.goals[:, 1].abs() <= 0.05)
+        & (env.height_rate.abs() <= 0.02)
+    )
+    envelope = (pi * burst_time / PARK_PITCH_BURST_S).sin().square()
+    torque = env.park_pitch_strength * envelope * (tau * env.park_pitch_frequency * burst_time).sin()
+    torque = torque.masked_fill(~eligible | (burst_time >= PARK_PITCH_BURST_S), 0.0)
+    yaw = env._yaw_from_quat(env.robot.get_quat())
+    env.park_pitch_wrench.copy_(env.ext_wrench)
+    env.park_pitch_wrench[:, 3].sub_(torque * yaw.sin())
+    env.park_pitch_wrench[:, 4].add_(torque * yaw.cos())

@@ -56,6 +56,10 @@ def build_locomotion_observations(env, lin_vel, ang_vel, gravity):
     # The driven leg hinges can accumulate whole turns during recovery.
     joint_pos = (joint_error - tau * torch.round(joint_error / tau)) * env.leg_direction
     joint_vel = env.robot.get_dofs_velocity(env.action_dofs) * env.action_direction
+    transmission = getattr(env, "wheel_transmission", None)
+    if transmission is not None:
+        # The drive encoder measures motor motion even while the wheel is inside the gear clearance.
+        joint_vel[:, 4:] = transmission.velocity
     clean_policy = torch.cat((
         env.commands * env.motion_scales,
         env.height_rate[:, None],
@@ -129,6 +133,10 @@ def build_locomotion_observations(env, lin_vel, ang_vel, gravity):
                     turn &= no_impact
                     terrain &= no_impact
                     parked &= no_impact
+                observations["support_active"] = (
+                    (impact.recovery > 0)[:, None] if impact is not None
+                    else torch.zeros_like(turn[:, None])
+                )
                 observations["rma_action_mask"] = torch.stack((turn, terrain, parked), dim=1)
     return TensorDict(observations, batch_size=[env.num_envs])
 

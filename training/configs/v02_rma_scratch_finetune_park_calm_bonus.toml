@@ -1,0 +1,41 @@
+extends = "v02_rma_scratch_finetune_park_excitation.toml"
+
+# Hack-proof pure-RL stationary stillness finetune from m270:
+# Negative penalties inside park_gate are kept strictly modest so leaving park_gate is never
+# profitable, while a bounded nonnegative park_calm_bonus_weight (+2.6/step) rewards staying
+# tightly anchored (pos_gate) with near-zero broadband pitch rate, 7 Hz pitch rate, and wheel speed
+# across hardware-matched loop lag (16-36 ms) and wheel backlash (0-1.8 deg).
+[task.locomotion]
+stationary_episode_fraction = 0.55
+leg_target_delay_steps = [5, 15]
+wheel_target_delay_steps_range = [8, 18]
+imu_obs_delay_steps = [1, 6]
+wheel_backlash_deg = [0.0, 1.8]
+
+[task.scut_rough_reward.tracking]
+standing_drift_weight = 1.8
+
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 1.10
+park_position_scale = 0.04
+park_pitch_rate_weight = 0.25
+park_pitch_rate_scale = 0.05
+park_pitch_band_weight = 0.20
+park_pitch_band_scale = 0.012
+park_leg_curvature_weight = 0.15
+park_wheel_curvature_weight = 0.15
+park_calm_bonus_weight = 2.60
+park_calm_pitch_scale = 0.025
+park_calm_band_scale = 0.008
+park_calm_wheel_scale = 0.025
+
+[ppo]
+save_interval = 25
+max_action_std = 0.065
+init_checkpoint_min_std = 0.04
+
+[ppo.algorithm]
+learning_rate = 5e-5
+schedule = "adaptive"
+clip_param = 0.15
+desired_kl = 0.01

@@ -1,0 +1,22 @@
+extends = "v02_rma_scratch_finetune_support_torque_lpf.toml"
+
+# Round 2 torque-LPF aligned PPO:
+# - Higher disturbance frequency so active rebound windows are well-represented in each rollout
+# - Stronger 7-16 Hz rebound positive-work penalty (now receiving real non-zero gradients under LegTorqueActuator)
+# - Balanced retention (3.5) + leg_feedback 80-col scope anchored to pristine m149
+[task.locomotion.events.leg_roll_impact]
+episode_fraction = 0.70
+interval_seconds = [0.85, 1.80]
+ramp_updates = 6
+support_recovery_weight = 1.00
+support_power_weight = 4.50
+
+[ppo]
+save_interval = 8
+
+[ppo.rma]
+support_retention_weight = 3.5
+support_tune_scope = "leg_feedback"
+
+[ppo.algorithm]
+learning_rate = 5e-5

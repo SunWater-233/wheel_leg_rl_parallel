@@ -1,0 +1,21 @@
+extends = "v02_rma_scratch_finetune_support_recovery.toml"
+
+[task.locomotion.events.leg_roll_impact]
+episode_fraction = 0.50
+interval_seconds = [1.35, 3.0]
+duration_seconds = [0.045, 0.16]
+force_n = [45.0, 320.0]
+roll_torque_nm = [6.0, 65.0]
+horizontal_force_n = 55.0
+ramp_updates = 12
+
+[ppo.rma]
+support_retention_weight = 2.0
+support_roll_seed = 0.60
+
+[ppo.algorithm]
+learning_rate = 5e-5
+schedule = "fixed"
+clip_param = 0.12
+num_mini_batches = 12
+num_learning_epochs = 4

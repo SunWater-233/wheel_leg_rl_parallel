@@ -1,0 +1,19 @@
+extends = "v02_rma_scratch_finetune_park_calm_bonus.toml"
+
+[task.locomotion.events.leg_roll_impact]
+episode_fraction = 0.35
+duration_seconds = [0.05, 0.16]
+sustained_fraction = 0.35
+sustained_duration_seconds = [0.24, 0.65]
+force_n = [45.0, 220.0]
+roll_torque_nm = [5.0, 28.0]
+horizontal_force_n = 45.0
+ramp_updates = 24
+recovery_seconds = 0.56
+support_recovery_weight = 0.65
+
+[ppo]
+save_interval = 10
+
+[ppo.algorithm]
+learning_rate = 3e-5

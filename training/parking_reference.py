@@ -15,8 +15,9 @@ def wrap_angle(ops, angle):
 class ParkingReference:
     """Latch sensor angles once per stop and accumulate wrapped wheel increments."""
 
-    def __init__(self, ops, zero_pose):
+    def __init__(self, ops, zero_pose, wheel_position_scale=1.0):
         self.ops = ops
+        self.wheel_position_scale = wheel_position_scale
         self.anchor = ops.zeros_like(zero_pose)
         self.yaw = ops.zeros_like(zero_pose[..., 0])
         self.wheel_delta = ops.zeros_like(zero_pose[..., :2])
@@ -57,7 +58,7 @@ class ParkingReference:
         self.anchor = ops.where(started[..., None], pose, self.anchor)
         self.yaw = ops.where(started, yaw, self.yaw)
         wheels = pose[..., :2]
-        increment = wrap_angle(ops, wheels - self.last_wheels)
+        increment = wrap_angle(ops, wheels - self.last_wheels) * self.wheel_position_scale
         self.wheel_delta = ops.where(continuing[..., None], self.wheel_delta + increment, 0.0)
         self.last_wheels = wheels + 0.0
         joint_delta = wrap_angle(ops, pose[..., 2:] - self.anchor[..., 2:])

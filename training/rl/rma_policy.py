@@ -7,6 +7,7 @@ from torch.nn.functional import smooth_l1_loss
 from rsl_rl.algorithms import PPO
 
 from rl.parking_policy import ParkingActorCritic, ParkingPPO, ParkingRunner
+from rl.support_tuning import RollHistoryTuning
 
 LATENT_WIDTH = 4
 TEACHER_LR_SCALE = 20.0
@@ -23,6 +24,7 @@ class RmaActorCritic(ParkingActorCritic):
         factors = obs["rma_factors"]
         super().__init__(obs, obs_groups, num_actions, actor_context=factors[:, :LATENT_WIDTH], **kwargs)
         self.mode = mode
+        self.support_only_updates = False
         self.history_width = obs["policy"].shape[-1] * history_steps
         self.rma_teacher = nn.Sequential(nn.Linear(factors.shape[-1], 32), nn.ELU(), nn.Linear(32, LATENT_WIDTH))
         self.rma_student = nn.Sequential(
@@ -47,6 +49,13 @@ class RmaActorCritic(ParkingActorCritic):
         if self.mode != "student":
             super().update_normalization(obs)
 
+    def act(self, obs, **kwargs):
+        action = super().act(obs, **kwargs)
+        if self.support_only_updates and torch.is_grad_enabled():
+            weights = obs["support_active"].to(self.action_mean.dtype)
+            self.action_mean.register_hook(lambda grad: grad * weights)
+        return action
+
     def action_error_from_context(self, obs, predicted, target):
         with torch.no_grad():
             history_and_parking = super().get_actor_obs(obs)
@@ -59,7 +68,9 @@ class RmaActorCritic(ParkingActorCritic):
 
 class RmaPPO(ParkingPPO):
     def __init__(self, policy, *args, teacher_lr_scale=TEACHER_LR_SCALE,
-                 teacher_context_lr_scale=TEACHER_CONTEXT_LR_SCALE, adapter_action_weight=0.0, **kwargs):
+                 teacher_context_lr_scale=TEACHER_CONTEXT_LR_SCALE, adapter_action_weight=0.0,
+                 support_retention_weight=0.0, support_roll_seed=0.0, support_low_weight=1.0,
+                 support_only_updates=False, support_tune_scope="roll_history", **kwargs):
         super().__init__(policy, *args, **kwargs)
         self.teacher_lr_scale = teacher_lr_scale
         self.teacher_context_lr_scale = teacher_context_lr_scale
@@ -78,6 +89,12 @@ class RmaPPO(ParkingPPO):
         )
         self._factor_decoder = None
         self._teacher_aux_optimizer = None
+        self.support_tuning = None
+        if support_retention_weight:
+            self.support_tuning = RollHistoryTuning(policy, support_retention_weight, support_roll_seed,
+                                                    support_low_weight, scope=support_tune_scope)
+            self.optimizer.register_step_post_hook(self.support_tuning.project)
+            policy.support_only_updates = support_only_updates
 
     def _teacher_lr(self, backbone_lr):
         return max(backbone_lr * self.teacher_lr_scale, ADAPTER_MIN_LR)
@@ -185,11 +202,25 @@ class RmaPPO(ParkingPPO):
         if training_teacher and not ctx_weight.count_nonzero():
             self._update_teacher_representation(observations, 16)
         ctx_scale = self.teacher_context_lr_scale if training_teacher else FINETUNE_CONTEXT_LR_SCALE
+        if self.support_tuning is not None:
+            ctx_scale = 1.0
         prev_ctx = ctx_weight.detach().clone() if ctx_scale != 1.0 else None
         losses = PPO.update(self)
         if prev_ctx is not None:
             with torch.no_grad():
                 ctx_weight.copy_(prev_ctx + (ctx_weight - prev_ctx) * ctx_scale)
+        if self.support_tuning is not None:
+            retention = observations["policy"].new_zeros(())
+            for _ in range(4):
+                loss = self.support_tuning.retention_loss(self.policy, self._sample_batch(observations))
+                self.optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                nn.utils.clip_grad_norm_([self.support_tuning.first], self.max_grad_norm)
+                self.optimizer.step()
+                retention += loss.detach()
+            losses.update(support_retention_loss=float(retention / 4),
+                          rma_backbone_lr=self.optimizer.param_groups[0]["lr"])
+            return losses
         losses.update(self._update_estimator(observations, 4))
         if training_teacher:
             losses.update(self._update_teacher_representation(observations, 4))
@@ -203,10 +234,16 @@ class RmaPPO(ParkingPPO):
         if self._factor_decoder is not None:
             state["factor_decoder"] = self._factor_decoder.state_dict()
             state["teacher_aux_optimizer"] = self._teacher_aux_optimizer.state_dict()
+        if self.support_tuning is not None:
+            state["support_reference"] = self.support_tuning.reference.state_dict()
         return state
 
     def load_training_state_dict(self, state):
         self.adapter_optimizer.load_state_dict(state["adapter_optimizer"])
+        if self.support_tuning is not None:
+            if "support_reference" not in state:
+                raise ValueError("Use --init-checkpoint to start roll history tuning")
+            self.support_tuning.reference.load_state_dict(state["support_reference"])
         if "factor_decoder" in state:
             self._ensure_teacher_aux(self.policy.rma_teacher[0].in_features)
             self._factor_decoder.load_state_dict(state["factor_decoder"])

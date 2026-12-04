@@ -1,0 +1,24 @@
+extends = "v02_rma_scratch_finetune_joint.toml"
+
+# Warm-start from m270. Keep the 20 ms policy and add exposure to the slow end
+# of the measured parking loop. Preserve the previous delay range in the mix.
+[task.locomotion]
+stationary_episode_fraction = 0.55
+leg_target_delay_steps = [5, 13]
+wheel_target_delay_steps_range = [8, 17]
+imu_obs_delay_steps = [1, 5]
+
+# These costs use the existing contact and low-speed parking gate.
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 0.65
+park_pitch_rate_weight = 0.30
+park_pitch_rate_scale = 0.08
+park_pitch_band_weight = 0.22
+park_pitch_band_scale = 0.012
+park_leg_curvature_weight = 0.055
+park_wheel_curvature_weight = 0.05
+
+[ppo]
+save_interval = 10
+max_action_std = 0.045
+init_checkpoint_min_std = 0.025

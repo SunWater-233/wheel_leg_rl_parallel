@@ -89,6 +89,12 @@ class CalibrationConfig:
     wheel_kd: tuple[float, float] = (0.6, 0.6)
     leg_torque_limit: float = 40.0
     wheel_torque_limit: float = 5.0
+    parking_wheel_position_scale: tuple[float, float] = (1.0, 1.0)
+
+    def __post_init__(self) -> None:
+        scale = self.parking_wheel_position_scale
+        if len(scale) != 2 or not all(math.isfinite(v) and v > 0.0 for v in scale):
+            raise ValueError("parking_wheel_position_scale must contain two finite positive values")
 
     @classmethod
     def from_json(cls, path: Path) -> CalibrationConfig:
@@ -124,6 +130,7 @@ class CalibrationConfig:
             wheel_kd=tuple(float(v) for v in pd.get("wheel_kd", (0.6, 0.6))),
             leg_torque_limit=float(lim.get("leg", 40.0)),
             wheel_torque_limit=float(lim.get("wheel", 5.0)),
+            parking_wheel_position_scale=tuple(float(v) for v in raw.get("parking_wheel_position_scale", (1.0, 1.0))),
         )
 
     def to_dict(self) -> dict:
@@ -132,6 +139,7 @@ class CalibrationConfig:
             "joint_sign": list(self.joint_sign),
             "leg_zero_offset_rad": list(self.leg_zero_offset_rad),
             "leg_height_source": self.leg_height_source,
+            "parking_wheel_position_scale": list(self.parking_wheel_position_scale),
             "apply_leg_bias": self.apply_leg_bias,
             "apply_friction_circle": self.apply_friction_circle,
             "heading_hold": {
@@ -402,7 +410,10 @@ class WheelLegPolicyController:
         self.heading_turning = False
         self.last_cmd_wz = 0.0
         self.prev_rl_active = False
-        self.parking_reference = ParkingReference(np, np.zeros((1, 7), dtype=np.float32)) if bundle.learned_parking else None
+        self.parking_reference = None
+        if bundle.learned_parking:
+            scale = np.asarray(calibration.parking_wheel_position_scale, dtype=np.float32)
+            self.parking_reference = ParkingReference(np, np.zeros((1, 7), dtype=np.float32), scale)
         self.parking_timestamp_ms = None
 
     def reset_for_handover(self, obs: Observation) -> None:

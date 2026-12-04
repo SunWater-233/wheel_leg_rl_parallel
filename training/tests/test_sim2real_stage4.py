@@ -1,10 +1,12 @@
 import math
+from types import SimpleNamespace
 import unittest
 
 import torch
 
 from configs.experiment import TRAINING_DIR, load_config
 from tasks.commands.special_mode import SpecialModeUniformVelocityCommand
+from tasks.randomization.events import update_parking_pitch_wrench
 from tasks.rewards.scut_rough import BrakingPitchCost, FlatStartStopCost, ParkingPitchBandCost
 
 
@@ -80,6 +82,33 @@ class Sim2RealStage4Test(unittest.TestCase):
         self.assertFalse(cost.active[1])
         self.assertTrue(cost.active[0])
 
+    def test_parking_pitch_excitation_uses_heading_and_preserves_other_wrenches(self):
+        count = 6
+        yaw = torch.tensor([math.pi / 2] + [0.0] * (count - 1))
+        env = SimpleNamespace(
+            episode_length_buf=torch.tensor([15, 15, 15, 15, 15, 100]),
+            control_dt=0.02,
+            park_pitch_offset=torch.zeros(count),
+            park_pitch_frequency=torch.full((count,), 7.0),
+            park_pitch_strength=torch.ones(count),
+            parking_reference=SimpleNamespace(valid=torch.tensor([True, True, False, True, True, True])),
+            surface=torch.tensor([0, 0, 0, 0, 1, 0]),
+            goals=torch.zeros((count, 3)),
+            height_rate=torch.zeros(count),
+            robot=SimpleNamespace(get_quat=lambda: None),
+            _yaw_from_quat=lambda _quat: yaw,
+            ext_wrench=torch.ones((count, 6)),
+            park_pitch_wrench=torch.zeros((count, 6)),
+        )
+        env.goals[1, 0] = 0.30
+        contacts = torch.ones((count, 2), dtype=torch.bool)
+        contacts[3, 0] = False
+        update_parking_pitch_wrench(env, torch.ones(count, dtype=torch.bool), contacts)
+        expected = env.ext_wrench.clone()
+        expected[0, 3] -= math.sin(math.pi * 0.3 / 1.2)**2 * math.sin(math.tau * 7.0 * 0.3)
+        torch.testing.assert_close(env.park_pitch_wrench, expected)
+        torch.testing.assert_close(env.ext_wrench, torch.ones_like(expected))
+
     def test_stepdown_brake_config_and_recontact_trigger(self):
         cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_stepdown_brake.toml")
         braking = cfg["task"]["scut_rough_reward"]["braking"]
@@ -122,3 +151,21 @@ class Sim2RealStage4Test(unittest.TestCase):
             )
         self.assertTrue((cost.distance_error > braking["distance_tolerance"]).all().item())
         self.assertTrue((surge_cost > 0.0).all().item())
+
+    def test_park_calm_bonus_config_and_band_state(self):
+        cfg = load_config(TRAINING_DIR / "configs/v02_rma_scratch_finetune_park_calm_bonus.toml")
+        park = cfg["task"]["scut_rough_reward"]["flat_start_stop"]
+        self.assertGreater(park["park_calm_bonus_weight"], 0.0)
+        self.assertGreater(park["park_calm_pitch_scale"], 0.0)
+        self.assertGreater(park["park_calm_band_scale"], 0.0)
+        self.assertGreater(park["park_calm_wheel_scale"], 0.0)
+
+        # Even with zero negative band weight, ParkingPitchBandCost tracks last_filtered for the calm bonus.
+        band = ParkingPitchBandCost(torch.zeros((2, 3)), dt=0.02, weight=0.0, scale=0.012)
+        gate = torch.ones(2)
+        for step in range(20):
+            osc = torch.tensor([0.0, 0.05 * math.sin(math.tau * 7.0 * step * 0.02)])
+            penalty = band(osc, gate)
+            torch.testing.assert_close(penalty, torch.zeros(2))
+        self.assertAlmostEqual(band.last_filtered[0].item(), 0.0, places=6)
+        self.assertGreater(abs(band.last_filtered[1].item()), 0.01)

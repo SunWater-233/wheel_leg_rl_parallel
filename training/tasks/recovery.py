@@ -52,6 +52,12 @@ def apply_recovery_zero_force(env, actions):
     if not env.recovery_fraction:
         return actions
     unpowered = (env.recovery_steps >= 0) & (env.recovery_steps < env.recovery_unpowered_steps)
+    actuator = getattr(env, "leg_actuator", None)
+    if actuator is not None:
+        actuator.powered[:, 0].copy_(~unpowered)
+    transmission = getattr(env, "wheel_transmission", None)
+    if transmission is not None:
+        transmission.powered[:, 0].copy_(~unpowered)
     ids = unpowered.nonzero(as_tuple=True)[0]
     if ids.numel():
         env.robot.control_dofs_force(env.recovery_zero_force[ids], env.action_dofs, envs_idx=ids)

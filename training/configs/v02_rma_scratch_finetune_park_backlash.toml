@@ -1,0 +1,7 @@
+extends = "v02_rma_scratch_finetune_park_excitation.toml"
+
+[task.locomotion]
+wheel_backlash_deg = [0.0, 1.2]
+
+[ppo]
+max_action_std = 0.035

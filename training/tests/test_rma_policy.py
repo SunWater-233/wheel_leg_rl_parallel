@@ -85,6 +85,30 @@ class RmaTests(unittest.TestCase):
         self.assertTrue(changed)
         self.assertTrue(all(name.startswith("rma_teacher.") for name in changed))
 
+    def test_support_tuning_updates_only_roll_history_and_retains_constant_rate_response(self):
+        obs = example_observations()
+        obs["rma_action_mask"] = torch.zeros(8, 3, dtype=torch.bool)
+        obs["support_active"] = torch.arange(8)[:, None] >= 4
+        groups = {"policy": ["policy", "policy_history"], "critic": ["critic"]}
+        policy = RmaActorCritic(obs, groups, 6, mode="finetune", history_steps=25)
+        ppo = RmaPPO(policy, support_retention_weight=2.0, support_roll_seed=0.6, support_only_updates=True,
+                     num_learning_epochs=1, num_mini_batches=1, device="cpu")
+        tuning = ppo.support_tuning
+        tuning.initialize()
+        ppo.init_storage("rl", 8, 2, obs, [6])
+        with torch.inference_mode():
+            for _ in range(2):
+                ppo.act(obs)
+                ppo.process_env_step(obs, torch.randn(8), torch.zeros(8, dtype=torch.bool), {})
+            ppo.compute_returns(obs)
+        losses = ppo.update()
+        self.assertGreater(losses["support_retention_loss"], 0.0)
+        frozen = [i for i in range(tuning.first.shape[1]) if i not in tuning.columns.tolist()]
+        self.assertTrue(torch.equal(tuning.first[:, frozen], tuning.reference[0].weight[:, frozen]))
+        feature = policy.get_actor_obs(obs)
+        feature[:, tuning.columns] = feature[:, tuning.columns[:1]]
+        torch.testing.assert_close(policy.actor(feature), tuning.reference(feature))
+
     def test_kl_schedule_preserves_teacher_learning_rate_during_optimizer_step(self):
         obs = example_observations()
         groups = {"policy": ["policy", "policy_history"], "critic": ["critic"]}

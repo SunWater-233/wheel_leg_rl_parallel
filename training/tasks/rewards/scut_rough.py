@@ -196,6 +196,8 @@ class ScutRoughReward:
         self.previous_actions = torch.zeros_like(env.last_actions)
         self.previous_joint_velocity = torch.zeros_like(env.last_actions)
         self.nonwheel_links = [i for i in range(env.robot.n_links) if i not in env.wheel_links]
+        guide_set = set(getattr(env, "guide_links", ()))
+        self.nonwheel_nonguide_links = [i for i in self.nonwheel_links if i not in guide_set]
         self.minimum_body_clearance = airborne_minimum_height
         if self.minimum_body_clearance is not None:
             self.air_time = env.commands.new_zeros(env.num_envs)
@@ -355,10 +357,28 @@ class ScutRoughReward:
         in_air = airborne.float()
         nonwheel_force = contact[:, self.nonwheel_links].norm(dim=-1)
         bad_contact = (nonwheel_force > regularization["nonwheel_contact_force_threshold"]).any(dim=1)
+        stairs_task = getattr(env, "stairs_task", None)
+        if stairs_task is not None and stairs_task.active:
+            # Allow protective guide wheels on vertical steps while strictly penalizing main body & plates.
+            nonguide_bad = (
+                contact[:, self.nonwheel_nonguide_links].norm(dim=-1) > regularization["nonwheel_contact_force_threshold"]
+            ).any(dim=1)
+            on_stair = stairs_task.is_step_up() | stairs_task.is_step_down()
+            bad_contact = torch.where(on_stair, nonguide_bad, bad_contact)
 
         forward, yaw = env.commands[:, :2].unbind(dim=1)
         stand = forward.abs() < tracking["forward_deadband"]
         forward_target = forward.masked_fill(stand, 0.0)
+        stairs_task = getattr(env, "stairs_task", None)
+        stairs_bonus = None
+        stairs_relax_height = None
+        if stairs_task is not None and stairs_task.active:
+            stairs_bonus, override_mask, override_val, stairs_relax_height = stairs_task.reward_and_overrides(
+                lin_vel, ang_vel, gravity, contact, wheels, joint_velocity[:, 4:], actions, fallen
+            )
+            if override_mask.any():
+                forward_target = torch.where(override_mask, override_val, forward_target)
+                stand = torch.where(override_mask, override_val.abs() < tracking["forward_deadband"], stand)
         yaw_target = yaw
         if not getattr(env, "heading_hold_enabled", False):
             yaw_target = yaw.masked_fill(yaw.abs() < tracking["yaw_deadband"], 0.0)
@@ -434,6 +454,8 @@ class ScutRoughReward:
             bypass_gate = airborne
             if tracking.get("vel_height_gate_flat_only", False):
                 bypass_gate = bypass_gate | (env.surface != 0)
+            if stairs_relax_height is not None:
+                bypass_gate = bypass_gate | stairs_relax_height
             vel_height_gate = torch.where(bypass_gate, torch.ones_like(vel_height_gate), vel_height_gate)
         else:
             vel_height_gate = 1.0
@@ -462,7 +484,8 @@ class ScutRoughReward:
             - (pitch_cost + roll_cost)
             + tracking["height_reward_weight"]
             * torch.exp(-height_error.clamp(-height_clip, height_clip).square() / tracking["height_error_width"])
-            - (~airborne) * (tracking["height_error_scale"] * height_error).square()
+            - (~airborne if stairs_relax_height is None else (~airborne & ~stairs_relax_height))
+            * (tracking["height_error_scale"] * height_error).square()
         )
         wheel_vel = joint_velocity[:, 4:]
         wheel_torque = torque[:, 4:]
@@ -487,6 +510,8 @@ class ScutRoughReward:
             + fall_weight * fallen
         )
         reward = tracking_reward - regularization_cost
+        if stairs_bonus is not None:
+            reward = reward + stairs_bonus
         if tracking["flat_leg_drop_weight"]:
             flat_hold = (
                 (env.surface == 0) & ~airborne & ~fallen & ~bad_contact

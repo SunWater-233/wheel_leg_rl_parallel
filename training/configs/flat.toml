@@ -2,6 +2,7 @@
 episode_seconds = 20.0        # 单个训练回合的最长时间，单位为秒
 friction = 0.8                # 地面接触摩擦系数
 use_cad_base_hull = false     # V0.2 使用 CAD 外形凸包作为车身碰撞体
+use_cad_split_base = false    # V0.2 将底盘拆分主车身 + 独立前后板件凸包碰撞体（保留导轮与质量惯量）
 forward_command = [-0.5, 0.5] # 纵向速度指令范围，单位为米/秒，负值表示后退
 yaw_command = [-0.5, 0.5]     # 车身转向角速度指令范围，单位为弧度/秒
 
@@ -10,6 +11,7 @@ yaw_command = [-0.5, 0.5]     # 车身转向角速度指令范围，单位为弧
 instant_pitch_deg = 35.0       # 俯仰角绝对值超过此值时立即判定倒地，单位为度
 sustained_pitch_deg = 22.0     # 大俯仰持续终止门槛，单位为度
 sustained_pitch_seconds = 0.30 # 俯仰角持续超过门槛达到此时长后判定倒地，单位为秒，填 0 时关闭
+plate_fall_force_n = 10.0      # 拆分前后板碰撞力超过此值时判定倒地，单位为牛，填 0 时不触发倒地（仅靠冲量惩罚）
 
 # 华南虎 V14 Rough-v1 奖励默认值。各实验的 TOML 可以覆盖下面的任意参数。
 # 跟踪指令和保持车身姿态。指数奖励在误差为零时最大，宽度越大，奖励随误差下降得越慢。
@@ -282,6 +284,14 @@ cliff_drop_heights = []           # 华南虎赛道上三档向前落差的高�
 slope_degrees = [3.0, 6.0]        # 混合地形的坡度范围，单位为度
 roughness = 0.005                 # 粗糙地形的随机起伏幅度，单位为米
 obstacle_height = [0.005, 0.010]  # 凸条和小台阶的高度范围，单位为米
+stairs_flat_fraction = 0.40       # stairs_mixed 地形中的平地占比
+stairs_legacy_fraction = 0.0      # stairs_mixed 地形中保留的旧 scut_ground 障碍总占比
+step_down_fraction = 0.0          # stairs_mixed 地形中垂直下台阶占比
+step_up_fraction = 0.0            # stairs_mixed 地形中垂直上台阶占比
+step_down_heights = [0.10, 0.20, 0.30]  # 垂直下台阶三档高度 (m)，对齐复旦/华南虎 RM 200mm 台阶与高落差
+step_up_heights = [0.10, 0.16, 0.20]    # 垂直上台阶三档高度 (m)，对齐复旦 (50-230mm) 与华南虎 (150-220mm)
+step_down_variant_weights = []    # 垂直下台阶三档采样权重
+step_up_variant_weights = []      # 垂直上台阶三档采样权重
 
 [task.locomotion.heading_hold]
 enabled = false             # 零转向指令时锁定当前航向
@@ -384,6 +394,28 @@ horizontal_force_n = 0.0
 angular_kick_rad_s = [0.0, 0.0]
 support_recovery_weight = 0.0
 support_power_weight = 0.0
+
+# 垂直立面正倒车下台阶与正向自主上台阶（含低速安全退出）任务配置。
+[task.locomotion.stairs_task]
+step_down_speeds = [0.35, 0.55, 0.80, 1.20]
+step_down_height_range = [0.19, 0.26]
+step_down_skew_rad = 0.28
+step_down_edge_release_prob = 0.45
+step_down_landing_release_prob = 0.35
+step_down_brake_accel = 0.80
+step_up_climb_speeds = [0.35, 0.55, 0.80]
+step_up_low_speeds = [0.10, 0.20]
+step_up_low_speed_prob = 0.35
+step_up_height_range = [0.19, 0.25]
+step_up_skew_rad = 0.18
+step_up_mid_release_prob = 0.12
+step_up_stall_window_s = 0.50
+plate_contact_impulse_weight = 0.0
+step_down_edge_pitch_rate_weight = 0.0
+step_down_clearance_weight = 0.0
+step_down_brake_slip_weight = 0.0
+step_up_progress_weight = 0.0
+step_up_safe_exit_weight = 0.0
 
 # PPO 每轮的采样和保存设置。
 [ppo]

@@ -109,15 +109,15 @@ def _validate_terrain_settings(task, locomotion):
     transition_speeds = locomotion["transition_speed_levels"]
     if transition_speeds and terrain != "transitions":
         raise ValueError("transition_speed_levels requires transitions terrain")
-    if terrain not in ("plane", "mixed", "scut_v1", "scut_ground", "transitions"):
-        raise ValueError("terrain must be plane, mixed, scut_v1, scut_ground or transitions")
+    if terrain not in ("plane", "mixed", "scut_v1", "scut_ground", "transitions", "stairs_mixed"):
+        raise ValueError("terrain must be plane, mixed, scut_v1, scut_ground, transitions or stairs_mixed")
     has_terrain = terrain != "plane"
     if locomotion["terrain_traversal"] and not (locomotion["enabled"] and has_terrain):
         raise ValueError("terrain_traversal requires enabled terrain locomotion")
     terrain_limit = locomotion["terrain_forward_limit"]
     if not 0 <= terrain_limit <= MAX_FORWARD_SPEED or (terrain_limit and not locomotion["terrain_traversal"]):
         raise ValueError("terrain_forward_limit requires terrain_traversal and a speed within the chassis range")
-    if terrain in ("scut_v1", "scut_ground", "transitions") and not locomotion["terrain_traversal"]:
+    if terrain in ("scut_v1", "scut_ground", "transitions", "stairs_mixed") and not locomotion["terrain_traversal"]:
         raise ValueError(f"{terrain} requires terrain_traversal")
     if terrain == "transitions":
         speeds = locomotion["command_speed_levels"]
@@ -151,8 +151,8 @@ def _validate_terrain_settings(task, locomotion):
         or bump_fraction or rough_slope_focus or locomotion["scut_ground_bars_variant_weights"]
         or locomotion["scut_ground_bars_speed_levels"]
     )
-    if has_scut_sampling and terrain != "scut_ground":
-        raise ValueError("The scut_ground sampling settings require scut_ground terrain")
+    if has_scut_sampling and terrain not in ("scut_ground", "stairs_mixed"):
+        raise ValueError("The scut_ground sampling settings require scut_ground or stairs_mixed terrain")
     drops = locomotion["cliff_drop_heights"]
     if drops and (terrain != "scut_v1" or len(drops) != 3
                   or any(type(drop) not in (int, float) or not 0.04 <= drop <= 0.40 for drop in drops)
@@ -447,6 +447,9 @@ def validate_settings(settings):
         raise ValueError("task.termination.sustained_pitch_deg must be in (0, instant_pitch_deg]")
     if not isfinite(sustained_seconds) or sustained_seconds < 0.0:
         raise ValueError("task.termination.sustained_pitch_seconds must be finite and nonnegative")
+    plate_fall_force = termination.get("plate_fall_force_n", 10.0)
+    if not isfinite(plate_fall_force) or plate_fall_force < 0.0:
+        raise ValueError("task.termination.plate_fall_force_n must be finite and nonnegative")
     if not isfinite(task["episode_seconds"]) or task["episode_seconds"] <= 0:
         raise ValueError("task.episode_seconds must be finite and positive")
     if not isfinite(task["friction"]) or task["friction"] < 0:

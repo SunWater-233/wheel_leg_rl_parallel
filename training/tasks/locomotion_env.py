@@ -64,6 +64,7 @@ from tasks.recovery import (
     sample_recovery_starts,
 )
 from tasks.rewards.scut_rough import ScutRoughReward
+from tasks.stairs_task import StairsTaskManager
 from tasks.terrains.course_curriculum import DirectionalCourseCurriculum
 from tasks.leg_actuator import LegTorqueActuator
 from tasks.wheel_backlash import WheelBacklash
@@ -72,6 +73,7 @@ from tasks.terrains import (
     TERRAIN_LANES,
     ScutGroundLanes,
     ScutV1Lanes,
+    StairsMixedLanes,
     TransitionLanes,
 )
 
@@ -311,6 +313,7 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if self.rma_mode == "finetune":
             recovery_surfaces = {
                 "rough", "rough_slope", "stairs", "inv_stairs_high", "bars", "staggered_bars",
+                "step_down", "step_up",
                 *SCUT_GROUND_SINGLE_SIDE_SURFACES,
             }
             surfaces = self.lanes.surfaces if self.lanes is not None else ("flat",)
@@ -387,19 +390,22 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if isinstance(self.lanes, ScutGroundLanes):
             if self.lanes.surface_variant_weights is not None:
                 self.surface_variant_weights = self.commands.new_tensor(self.lanes.surface_variant_weights)
-            if settings["scut_ground_single_side_fraction"]:
+            if settings["scut_ground_single_side_fraction"] and any(
+                s in self.lanes.surfaces for s in SCUT_GROUND_SINGLE_SIDE_SURFACES
+            ):
                 self.single_side_surfaces = self.surface.new_tensor(
                     [surface in SCUT_GROUND_SINGLE_SIDE_SURFACES for surface in self.lanes.surfaces],
                     dtype=torch.bool,
                 )
             self.low_rough_slope_probability = settings["scut_ground_rough_slope_low_height_probability"]
-            if self.low_rough_slope_probability:
+            if self.low_rough_slope_probability and "rough_slope" in self.lanes.surfaces:
                 self.rough_slope_surface = self.lanes.surfaces.index("rough_slope")
                 self.low_rough_slope = torch.zeros_like(self.surface, dtype=torch.bool)
-            if settings["scut_ground_bars_speed_levels"]:
+            if settings["scut_ground_bars_speed_levels"] and "bars" in self.lanes.surfaces:
                 self.bar_surface = self.lanes.surfaces.index("bars")
                 self.bar_speed_levels = self.commands.new_tensor(settings["scut_ground_bars_speed_levels"])
                 self.bar_speed = torch.zeros_like(self.command_time)
+        self.stairs_task = StairsTaskManager(self, settings) if isinstance(self.lanes, StairsMixedLanes) else None
         if self.forward_drop:
             self.cliff_surface = self.lanes.surfaces.index("cliff")
             self.deck_height = torch.zeros_like(self.command_time)
@@ -707,6 +713,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             )
             self.low_rough_slope[ids] = focus
             height = torch.where(focus, height.clamp_max(self.height_nominal), height)
+        if getattr(self, "stairs_task", None) is not None and self.stairs_task.active:
+            height = self.stairs_task.place_on_reset(ids, qpos, variant, height)
         return ground_height, height
 
     def _reset_episode_commands(self, ids, air_drop_rows, air_drop_vel):
@@ -843,6 +851,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
                 & ((points[..., 1] - self.spawn_y[:, None]).abs() <= self.lanes.deck_half_width)
             )
             surface_z = surface_z + self.deck_height[:, None] * on_deck
+        if getattr(self, "stairs_task", None) is not None and self.stairs_task.active:
+            surface_z = self.stairs_task.ground_height_overlay(points, surface_z)
         return surface_z.reshape(pos.shape[:-1])
 
     def _terrain_out_of_bounds(self, pos, surface_z):
@@ -865,6 +875,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.posture[:, 1] = 100.0 * (fore_aft[:, 0] - fore_aft[:, 1]).abs()
         self.posture[:, 2] = 100.0 * (heights[:, 0] - heights[:, 1]).abs()
         body_contact = contact[:, self.body_links].norm(dim=-1).amax(dim=1) > 10.0
+        if self.plate_links and self.plate_fall_force_n > 0.0:
+            body_contact = body_contact | (contact[:, self.plate_links].norm(dim=-1).amax(dim=1) > self.plate_fall_force_n)
         clearance = height
         out_of_bounds = False
         if self.ground is not None:
@@ -956,4 +968,6 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         record_recovery_counts(self, extras)
         if self.auto_commands:
             step_events(self, done, extras["wheel_contacts"])
+            if getattr(self, "stairs_task", None) is not None and self.stairs_task.active:
+                self.stairs_task.step_triggers(done, lin_vel, extras)
             step_commands(self, done, lin_vel, ang_vel, pitch, extras)

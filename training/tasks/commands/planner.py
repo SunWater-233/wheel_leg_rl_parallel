@@ -100,6 +100,12 @@ def sample_motion_goals(env, ids):
             motion[:, 1] = torch.where(traverse, 0.0, motion[:, 1])
     if env.stationary_episode_fraction:
         motion.masked_fill_(env.stationary_episode[ids, None], 0.0)
+    stairs_task = getattr(env, "stairs_task", None)
+    if stairs_task is not None and stairs_task.active:
+        handled, st_motion, st_duration = stairs_task.sample_goals(ids)
+        if handled.any():
+            motion = torch.where(handled[:, None], st_motion, motion)
+            duration = torch.where(handled, st_duration, duration)
     env.goals[ids, :2] = motion
     env.command_time[ids] = duration
 

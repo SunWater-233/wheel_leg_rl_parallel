@@ -69,6 +69,11 @@ class FlatEnv(VecEnv):
         self.action_dofs = self.leg_dofs + self.wheel_dofs
         self.body_links = [self.robot.get_link(name).idx_local for name in self.body_contacts]
         self.wheel_links = [self.robot.get_link(name).idx_local for name in self.wheel_bodies]
+        link_map = {link.name: link.idx_local for link in self.robot.links}
+        self.front_plate_link = link_map.get("front_plate")
+        self.rear_plate_link = link_map.get("rear_plate")
+        self.plate_links = [idx for idx in (self.front_plate_link, self.rear_plate_link) if idx is not None]
+        self.guide_links = [link.idx_local for link in self.robot.links if link.name.startswith("guide_")]
         self._set_drives()
 
         self.home_qpos = self.robot.get_qpos().clone()
@@ -98,6 +103,7 @@ class FlatEnv(VecEnv):
         self.instant_pitch_rad = radians(termination["instant_pitch_deg"])
         self.sustained_pitch_rad = radians(termination["sustained_pitch_deg"])
         self.sustained_pitch_seconds = termination["sustained_pitch_seconds"]
+        self.plate_fall_force_n = float(termination.get("plate_fall_force_n", 10.0))
         self.pitch_exceed_time = self.commands.new_zeros(num_envs)
         self.world_gravity = torch.tensor((0.0, 0.0, -1.0), device=self.device).expand(num_envs, -1).contiguous()
         self.all_envs = torch.arange(num_envs, device=self.device)

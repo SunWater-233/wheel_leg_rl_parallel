@@ -35,6 +35,8 @@ SURFACE_STYLES = {
     "single_side_bars_right": ("单侧凸条（右轮先过）", (177, 100, 83)),
     SCUT_GROUND_SPEED_BUMP: ("曲面减速带", (191, 144, 79)),
     "transitions": ("随机地形过渡", (132, 145, 121)),
+    "step_down": ("垂直下台阶", (168, 120, 96)),
+    "step_up": ("垂直上台阶", (118, 148, 178)),
 }
 
 

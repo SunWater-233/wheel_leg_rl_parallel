@@ -37,11 +37,26 @@ from robots.v02.spec import (
 from tasks.base_env import FlatEnv
 
 
+SPLIT_BASE_X = 0.165
+FRONT_PLATE_PROBES = (
+    (0.2428, -0.0528, 0.0052),
+    (0.2428, 0.0528, 0.0052),
+    (0.2858, -0.0955, 0.0182),
+    (0.2858, 0.0955, 0.0182),
+)
+REAR_PLATE_PROBES = (
+    (-0.2670, -0.0955, 0.0155),
+    (-0.2670, 0.0955, 0.0155),
+    (-0.2858, -0.0955, 0.0182),
+    (-0.2858, 0.0955, 0.0182),
+)
+
+
 def _vector(values):
     return " ".join(f"{value:.10g}" for value in values)
 
 
-def _add_cad_hull(assets, body, points, geom_attrs):
+def _add_cad_hull(assets, body, points, geom_attrs, *, mesh_name="base_link_cad_hull", geom_name="base_link_contact"):
     hull = ConvexHull(points)
     vertices = points[hull.vertices]
     vertex_indices = np.empty(len(points), dtype=np.intp)
@@ -51,12 +66,36 @@ def _add_cad_hull(assets, body, points, geom_attrs):
     winding = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
     inward = np.einsum("ij,ij->i", winding, hull.equations[:, :3]) < 0.0
     face_indices[inward] = face_indices[inward, ::-1]
-    ET.SubElement(assets, "mesh", name="base_link_cad_hull", vertex=_vector(vertices.ravel()),
+    ET.SubElement(assets, "mesh", name=mesh_name, vertex=_vector(vertices.ravel()),
                   face=" ".join(map(str, face_indices.ravel())))
-    ET.SubElement(body, "geom", name="base_link_contact", type="mesh", mesh="base_link_cad_hull", **geom_attrs)
+    ET.SubElement(body, "geom", name=geom_name, type="mesh", mesh=mesh_name, **geom_attrs)
 
 
-def _collision_model(path, *, include_visuals=False, use_cad_base_hull=False):
+def _add_split_base_colliders(assets, body, points, collision_group):
+    """Split base_link CAD collider into main chassis + independent front/rear plate bodies."""
+    main_pts = points[np.abs(points[:, 0]) <= SPLIT_BASE_X]
+    front_pts = points[points[:, 0] > SPLIT_BASE_X]
+    rear_pts = points[points[:, 0] < -SPLIT_BASE_X]
+    _add_cad_hull(
+        assets, body, main_pts,
+        {"rgba": "0.55 0.62 0.7 1", **collision_group},
+        mesh_name="base_link_cad_main_hull", geom_name="base_link_contact",
+    )
+    for child_name, subset, rgba in (
+        ("front_plate", front_pts, "0.78 0.42 0.30 1"),
+        ("rear_plate", rear_pts, "0.30 0.56 0.78 1"),
+    ):
+        center = subset.mean(axis=0)
+        child = ET.SubElement(body, "body", name=child_name, pos="0 0 0")
+        ET.SubElement(child, "inertial", pos=_vector(center), mass="0.01", diaginertia="1e-5 1e-5 1e-5")
+        _add_cad_hull(
+            assets, child, subset,
+            {"rgba": rgba, **collision_group},
+            mesh_name=f"{child_name}_cad_hull", geom_name=f"{child_name}_contact",
+        )
+
+
+def _collision_model(path, *, include_visuals=False, use_cad_base_hull=False, use_cad_split_base=False):
     """Fit one collider per rigid body while preserving the CAD joint tree and inertials."""
     xml = ET.parse(path).getroot()
     cad = mujoco.MjModel.from_xml_path(str(path.resolve()))
@@ -71,11 +110,11 @@ def _collision_model(path, *, include_visuals=False, use_cad_base_hull=False):
         compiler.set("meshdir", (path.resolve().parent / mesh_dir).as_posix())
     else:
         xml.remove(xml.find("asset"))
-        if use_cad_base_hull:
+        if use_cad_base_hull or use_cad_split_base:
             ET.SubElement(xml, "asset")
     # Genesis renders groups 0–2 by default. Group 3 keeps these geoms collision-only.
     collision_group = {"group": "3"} if include_visuals else {}
-    for body in world.iter("body"):
+    for body in list(world.iter("body")):
         name = body.attrib["name"]
         body_id = cad.body(name).id
         vertices = []
@@ -93,7 +132,9 @@ def _collision_model(path, *, include_visuals=False, use_cad_base_hull=False):
             else:
                 body.remove(geom)
 
-        if name == "base_link" and use_cad_base_hull:
+        if name == "base_link" and use_cad_split_base:
+            _add_split_base_colliders(xml.find("asset"), body, points, collision_group)
+        elif name == "base_link" and use_cad_base_hull:
             _add_cad_hull(xml.find("asset"), body, points, {"rgba": "0.55 0.62 0.7 1", **collision_group})
         elif name.startswith(("wheel_", "guide_")):
             joint = cad.joint(cad.body_jntadr[body_id])
@@ -137,7 +178,8 @@ class WheelLegFlatEnv(FlatEnv):
 
     def _robot_morph(self, model_path, viewer):
         return gs.morphs.MJCF(file=_collision_model(model_path, include_visuals=viewer,
-                                                  use_cad_base_hull=self.cfg["use_cad_base_hull"]),
+                                                  use_cad_base_hull=self.cfg["use_cad_base_hull"],
+                                                  use_cad_split_base=self.cfg.get("use_cad_split_base", False)),
                               visualization=viewer, default_armature=1e-4)
 
     def _set_home_pose(self):

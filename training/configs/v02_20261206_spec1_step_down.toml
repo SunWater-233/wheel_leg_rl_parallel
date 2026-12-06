@@ -1,0 +1,79 @@
+extends = "v02_rma_scratch_finetune_support_diff_polish.toml"
+
+# Specialist 1: Bidirectional vertical-face step-down (forward & reverse, straight & skewed,
+# edge/landing/keep release) with split CAD front/rear plate colliders and hardware actuator lag.
+[task]
+episode_seconds = 16.0
+use_cad_base_hull = false
+use_cad_split_base = true
+
+[task.termination]
+instant_pitch_deg = 42.0
+sustained_pitch_deg = 26.0
+sustained_pitch_seconds = 0.40
+plate_fall_force_n = 0.0
+
+[task.locomotion]
+terrain = "stairs_mixed"
+stairs_flat_fraction = 0.25
+stairs_legacy_fraction = 0.0
+step_down_fraction = 0.75
+step_up_fraction = 0.0
+step_down_heights = [0.10, 0.20, 0.30]
+step_down_variant_weights = [0.20, 0.50, 0.30]
+stationary_episode_fraction = 0.15
+low_recovery.flat_episode_fraction = 0.05
+
+[task.locomotion.terrain_curriculum]
+enabled = false
+
+[task.locomotion.events]
+air_drop_flat_fraction = 0.08
+
+[task.locomotion.events.leg_roll_impact]
+episode_fraction = 0.15
+
+[task.locomotion.stairs_task]
+step_down_speeds = [0.35, 0.55, 0.80, 1.20]
+step_down_height_range = [0.20, 0.28]
+step_down_skew_rad = 0.28
+step_down_edge_release_prob = 0.45
+step_down_landing_release_prob = 0.35
+step_down_brake_accel = 4.0
+plate_contact_impulse_weight = 4.5
+step_down_edge_pitch_rate_weight = 1.0
+step_down_clearance_weight = 2.5
+step_down_brake_slip_weight = 2.5
+
+[task.scut_rough_reward.motion]
+action_delta_weight = 0.008
+leg_action_curvature_weight = 0.06
+leg_diff_curvature_weight = 2.0
+wheel_action_curvature_weight = 0.008
+
+[task.scut_rough_reward.regularization]
+airborne_nonwheel_contact_extra_weight = 12.0
+
+[task.scut_rough_reward.braking]
+enabled = true
+preserve_across_airborne = true
+terrain_surfaces = true
+recontact_trigger = true
+recovery_seconds = 1.6
+pitch_rate_weight = 0.7
+recovery_pitch_weight = 1.0
+recovery_speed_weight = 1.5
+distance_tolerance = 0.04
+distance_scale = 0.12
+distance_weight = 2.0
+
+[ppo]
+save_interval = 20
+max_action_std = 0.16
+init_checkpoint_min_std = 0.10
+
+[ppo.algorithm]
+learning_rate = 1e-4
+num_mini_batches = 16
+clip_param = 0.2
+entropy_coef = 0.003

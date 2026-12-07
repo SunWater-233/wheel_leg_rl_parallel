@@ -67,6 +67,7 @@ leg_action_curvature_weight = 0.005   # 惩罚腿部动作指令的变化幅度�
 leg_diff_curvature_weight = 0.0       # 仅惩罚左右腿差动(横滚)动作的二阶差分抖动，不影响左右对称俯仰/高度响应
 wheel_action_curvature_weight = 0.001 # 惩罚轮子动作指令的变化幅度忽大忽小或反复变向
 leg_action_overflow_weight = 0.0      # 惩罚腿部原始动作超出 ±0.35 rad 限幅区（防饱和死区与换向滞后）
+flat_leg_offset_limit = 0.0           # 大于 0 时，非上台阶滑行期按此弧度限幅计算 leg_action_overflow（与上台阶大行程解耦）
 leg_acceleration_weight = 1e-7        # 腿部关节加速度平方惩罚的权重
 wheel_acceleration_weight = 2e-9      # 轮子角加速度平方惩罚的权重
 leg_velocity_weight = 1e-3            # 腿部关节速度平方惩罚的权重
@@ -223,6 +224,8 @@ rma_mode = "off"                   # off / teacher / student / finetune
 rma_history_steps = 25             # 当前帧 + 历史帧，仅供 RMA 估计器使用
 actor_history_steps = 1           # 策略观测堆叠的历史帧数（1 表示仅当前帧，>1 表示当前帧 + 过去 N-1 帧本体历史）
 leg_torque_limit = 12.0           # 单个主动腿关节的力矩上限，单位为牛·米
+leg_action_scale = 0.0            # 主动腿动作缩放（0 表示沿用机器人默认 0.20 rad/unit）
+leg_offset_limit = 0.35           # 主动腿相对标称姿态的角度偏置硬限幅，单位为弧度（放宽至 >=3.14 可允许 360° 后摆/回转）
 wheel_torque_limit = 5.0          # 单侧轮端伺服的力矩上限，单位为牛·米
 wheel_armature = 0.0              # 轮端电机转子经减速箱折算到轮轴的等效转动惯量 (kg·m²)，0 表示沿用默认 1e-4
 wheel_backlash_deg = []          # 左右轮各自随机的总齿隙范围（折算到轮端，单位度），留空时用直连轮端 PD
@@ -416,6 +419,8 @@ step_down_clearance_weight = 0.0
 step_down_brake_slip_weight = 0.0
 step_up_progress_weight = 0.0
 step_up_safe_exit_weight = 0.0
+step_up_allow_body_slide = false
+step_up_standup_spawn_prob = 0.0
 
 # PPO 每轮的采样和保存设置。
 [ppo]

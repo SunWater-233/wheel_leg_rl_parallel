@@ -198,6 +198,8 @@ class ScutRoughReward:
         self.nonwheel_links = [i for i in range(env.robot.n_links) if i not in env.wheel_links]
         guide_set = set(getattr(env, "guide_links", ()))
         self.nonwheel_nonguide_links = [i for i in self.nonwheel_links if i not in guide_set]
+        base_idx = env.robot.get_link("base_link").idx_local if hasattr(env.robot, "get_link") else -1
+        self.turret_only_links = [i for i in getattr(env, "body_links", ()) if i != base_idx]
         self.minimum_body_clearance = airborne_minimum_height
         if self.minimum_body_clearance is not None:
             self.air_time = env.commands.new_zeros(env.num_envs)
@@ -228,11 +230,24 @@ class ScutRoughReward:
             self.wheel_contact_time[ids] = 0.0
             self.body_contact_time[ids] = 0.0
 
-    def _motion_cost(self, actions, joint_velocity, wheels, quat, park_gate=None):
+    def _motion_cost(self, actions, joint_velocity, wheels, quat, park_gate=None, sliding=None):
         env = self.env
         cfg = self.settings["motion"]
         action_delta = actions - env.last_actions
-        d2_action = action_delta - (env.last_actions - self.previous_actions)
+        prev_delta = env.last_actions - self.previous_actions
+        has_slide = sliding is not None and sliding.any()
+        if has_slide:
+            # Leg position targets are periodic mod 2*pi; wrap leg deltas on S^1 during 360-deg overhead swing
+            # so crossing +/-pi is scored by its true angular increment instead of a false 2*pi jump.
+            period = tau / env.leg_action_scale
+            s_mask = sliding[:, None]
+            d1_leg = action_delta[:, :4]
+            d1_leg_wrap = d1_leg - period * torch.round(d1_leg / period)
+            p1_leg = prev_delta[:, :4]
+            p1_leg_wrap = p1_leg - period * torch.round(p1_leg / period)
+            action_delta = torch.cat((torch.where(s_mask, d1_leg_wrap, d1_leg), action_delta[:, 4:]), dim=1)
+            prev_delta = torch.cat((torch.where(s_mask, p1_leg_wrap, p1_leg), prev_delta[:, 4:]), dim=1)
+        d2_action = action_delta - prev_delta
         curvature = d2_action.square()
         acceleration = ((joint_velocity - self.previous_joint_velocity) / env.control_dt).square()
         velocity = joint_velocity.square()
@@ -241,13 +256,16 @@ class ScutRoughReward:
 
         wheel_separation = (wheels[:, 0] - wheels[:, 1]).contiguous()
         wheel_gap = inv_transform_by_quat(wheel_separation, quat)[:, 0].abs()
+        leg_curv_scale = torch.where(sliding, 0.30, 1.0) if has_slide else 1.0
+        leg_acc_scale = torch.where(sliding, 0.25, 1.0) if has_slide else 1.0
+        leg_vel_scale = torch.where(sliding, 0.15, 1.0) if has_slide else 1.0
         cost = (
             cfg["action_delta_weight"] * action_delta.square().sum(dim=1)
-            + cfg["leg_action_curvature_weight"] * curvature[:, :4].sum(dim=1)
+            + cfg["leg_action_curvature_weight"] * leg_curv_scale * curvature[:, :4].sum(dim=1)
             + cfg["wheel_action_curvature_weight"] * curvature[:, 4:].sum(dim=1)
-            + cfg["leg_acceleration_weight"] * acceleration[:, :4].sum(dim=1)
+            + cfg["leg_acceleration_weight"] * leg_acc_scale * acceleration[:, :4].sum(dim=1)
             + cfg["wheel_acceleration_weight"] * acceleration[:, 4:].sum(dim=1)
-            + cfg["leg_velocity_weight"] * velocity[:, :4].sum(dim=1)
+            + cfg["leg_velocity_weight"] * leg_vel_scale * velocity[:, :4].sum(dim=1)
             + cfg["wheel_velocity_weight"] * velocity[:, 4:].sum(dim=1)
             + cfg["wheel_gap_threshold_weight"] * (wheel_gap > cfg["wheel_gap_threshold"]).float()
             + (cfg["wheel_gap_scale"] * wheel_gap).square()
@@ -265,8 +283,19 @@ class ScutRoughReward:
             )
         overflow_weight = cfg["leg_action_overflow_weight"]
         if overflow_weight > 0.0:
-            leg_limit = 0.35 / env.leg_action_scale
-            overflow = (actions[:, :4].abs() - leg_limit).clamp_min(0.0).square().sum(dim=1)
+            scale = env.leg_action_scale
+            hard_limit_rad = getattr(env, "leg_offset_limit", 0.35)
+            flat_limit_rad = cfg.get("flat_leg_offset_limit", 0.0)
+            if flat_limit_rad > 0.0:
+                if has_slide:
+                    limit_rad = torch.where(sliding, hard_limit_rad, flat_limit_rad)[:, None]
+                else:
+                    limit_rad = flat_limit_rad
+                # Normalize excess to baseline 0.20 rad units so overflow_weight preserves physical stiffness.
+                overflow = ((actions[:, :4].abs() * scale - limit_rad).clamp_min(0.0) / 0.20).square().sum(dim=1)
+            else:
+                leg_limit = hard_limit_rad / scale
+                overflow = (actions[:, :4].abs() - leg_limit).clamp_min(0.0).square().sum(dim=1)
             cost = cost + overflow_weight * overflow
         return cost
 
@@ -290,6 +319,9 @@ class ScutRoughReward:
         high_stairs = getattr(env, "high_stair_surfaces", None)
         if high_stairs is not None:
             enter &= ~high_stairs[env.surface]
+        stairs_task = getattr(env, "stairs_task", None)
+        if stairs_task is not None and stairs_task.active:
+            enter &= ~stairs_task.is_step_up()
         active = self.air_time > 0.0
         wheel_near_ground = wheel_clearance + env.wheel_radius < cfg["landing_wheel_center_height"]
         wheel_loaded = (wheel_force > cfg["landing_wheel_force_threshold"]) & wheel_near_ground
@@ -303,6 +335,7 @@ class ScutRoughReward:
             | (self.body_contact_time >= cfg["body_contact_end_seconds"] - CONTACT_TIME_TOLERANCE)
             | (self.air_time >= cfg["max_airborne_seconds"] - dt)
             | (high_stairs[env.surface] if high_stairs is not None else False)
+            | (stairs_task.is_step_up() if (stairs_task is not None and stairs_task.active) else False)
         )
         airborne = enter | (active & ~finished)
         self.air_time.copy_(torch.where(airborne, self.air_time + dt, 0.0))
@@ -365,6 +398,13 @@ class ScutRoughReward:
             ).any(dim=1)
             on_stair = stairs_task.is_step_up() | stairs_task.is_step_down()
             bad_contact = torch.where(on_stair, nonguide_bad, bad_contact)
+            if stairs_task.allow_body_slide:
+                sliding = stairs_task.is_step_up_sliding()
+                if sliding.any():
+                    turret_bad = (
+                        contact[:, self.turret_only_links].norm(dim=-1) > regularization["nonwheel_contact_force_threshold"]
+                    ).any(dim=1) if self.turret_only_links else torch.zeros_like(bad_contact)
+                    bad_contact = torch.where(sliding, turret_bad, bad_contact)
 
         forward, yaw = env.commands[:, :2].unbind(dim=1)
         stand = forward.abs() < tracking["forward_deadband"]
@@ -403,7 +443,12 @@ class ScutRoughReward:
             leg_compress = (env.commands[:, 2:3] - env.measured_heights).clamp_min(0.0).max(dim=1).values
             height_gate = (1.0 - leg_compress / 0.02).clamp(0.0, 1.0)
             park_gate = parked * speed_gate * pitch_gate * roll_gate * height_gate
-        motion_cost = self._motion_cost(actions, joint_velocity, wheels, quat, park_gate)
+        sliding_mask = (
+            stairs_task.is_step_up_sliding()
+            if (stairs_task is not None and stairs_task.active and stairs_task.allow_body_slide)
+            else None
+        )
+        motion_cost = self._motion_cost(actions, joint_velocity, wheels, quat, park_gate, sliding=sliding_mask)
         fixed_height_gate = None
         if self.park_pitch_band_cost is not None:
             fixed_height_gate = park_gate * (env.height_rate.abs() <= 0.02)
@@ -439,9 +484,14 @@ class ScutRoughReward:
                                           + tracking["flat_roll_rate_weight"] * rate_error)
 
         upright_scale = tracking["forward_upright_pitch_scale"]
-        forward_upright_gate = (
-            torch.exp(-(gx / upright_scale).square()) if upright_scale > 0.0 else 1.0
-        )
+        if upright_scale > 0.0:
+            if sliding_mask is not None and sliding_mask.any():
+                eff_upright = torch.where(sliding_mask, max(upright_scale, 0.55), upright_scale)
+                forward_upright_gate = torch.exp(-(gx / eff_upright).square())
+            else:
+                forward_upright_gate = torch.exp(-(gx / upright_scale).square())
+        else:
+            forward_upright_gate = 1.0
         if tracking["vel_height_gate_enabled"]:
             full_error = tracking["vel_height_gate_full_error"]
             zero_error = tracking["vel_height_gate_zero_error"]
@@ -468,6 +518,10 @@ class ScutRoughReward:
             )
         else:
             yaw_scale = tracking["yaw_error_scale"]
+        if stairs_task is not None and stairs_task.active and stairs_task.allow_body_slide:
+            sliding = stairs_task.is_step_up_sliding()
+            if sliding.any():
+                pitch_cost = torch.where(sliding, 0.10 * pitch_cost, pitch_cost)
         tracking_reward = (
             tracking["forward_reward_weight"]
             * forward_upright_gate
@@ -482,7 +536,8 @@ class ScutRoughReward:
             + tracking["pitch_reward_weight"] * torch.exp(-gx.square() / tracking["pitch_width"])
             + tracking["roll_reward_weight"] * torch.exp(-gy.square() / tracking["roll_width"])
             - (pitch_cost + roll_cost)
-            + tracking["height_reward_weight"]
+            + (1.0 if stairs_relax_height is None else (~stairs_relax_height).float())
+            * tracking["height_reward_weight"]
             * torch.exp(-height_error.clamp(-height_clip, height_clip).square() / tracking["height_error_width"])
             - (~airborne if stairs_relax_height is None else (~airborne & ~stairs_relax_height))
             * (tracking["height_error_scale"] * height_error).square()
@@ -504,8 +559,13 @@ class ScutRoughReward:
             + regularization["torque_weight"] * torque.square().sum(dim=1)
             + regularization["wheel_power_weight"] * (wheel_torque * wheel_vel).clamp_min(0.0).sum(dim=1)
             + spin_weight * unloaded_wheel_spin
-            + regularization["vertical_velocity_weight"] * lin_vel[:, 2].square()
-            + regularization["body_angular_velocity_weight"] * ang_vel[:, :2].square().sum(dim=1)
+            + (1.0 if stairs_relax_height is None else (~stairs_relax_height).float())
+            * regularization["vertical_velocity_weight"] * lin_vel[:, 2].square()
+            + (
+                torch.where(sliding_mask, 0.35, 1.0)
+                if (sliding_mask is not None and sliding_mask.any())
+                else 1.0
+            ) * regularization["body_angular_velocity_weight"] * ang_vel[:, :2].square().sum(dim=1)
             + contact_weight * bad_contact
             + fall_weight * fallen
         )

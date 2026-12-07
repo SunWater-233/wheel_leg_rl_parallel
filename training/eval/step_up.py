@@ -17,14 +17,14 @@ from eval.harness import configure_eval_locomotion, load_eval_batch, load_eval_p
 from tasks.locomotion_env import WheelLegLocomotionEnv
 
 STEP_HEIGHTS = (0.100, 0.150, 0.200, 0.220)
-SPEEDS = (0.10, 0.20, 0.35, 0.55, 0.80)
-HEIGHTS = (0.20, 0.24)
+SPEEDS = (0.10, 0.20, 0.35, 0.55, 0.80, 1.10)
+HEIGHTS = (0.28, 0.32)
 SKEWS = (0.0, 0.14)
 LANE_WIDTH = 4.0
 DECK_X_START = 0.0
 DECK_X_END = 4.5
 DECK_HALF_W = 1.8
-START_X = -1.10
+START_X = -0.80
 EVAL_S = 8.0
 CLIMB_HOLD_S = 0.50
 SAFE_EXIT_HOLD_S = 0.40
@@ -33,8 +33,10 @@ SAFE_EXIT_HOLD_S = 0.40
 class StepUpEnv(WheelLegLocomotionEnv):
     """Flat lower approach into crisp vertical-face upper step boxes."""
 
-    def __init__(self, *args, step_heights=STEP_HEIGHTS, **kwargs):
+    def __init__(self, *args, step_heights=STEP_HEIGHTS, allow_body_slide=False, **kwargs):
         self._step_heights = tuple(step_heights)
+        self._allow_body_slide = bool(allow_body_slide)
+        self.step_up_allow_body_slide = False
         super().__init__(*args, **kwargs)
 
     def _add_ground(self, material, viewer):
@@ -45,16 +47,38 @@ class StepUpEnv(WheelLegLocomotionEnv):
         self.terrain_contacts.append(self.plane_ground)
         self.step_lane_centers = [(i + 0.5) * LANE_WIDTH for i in range(len(self._step_heights))]
         deck_surface = gs.surfaces.Default(color=(0.70, 0.52, 0.32), roughness=0.95) if viewer else None
+        wall_mat = gs.materials.Rigid(friction=0.02)
+        wall_surface = gs.surfaces.Default(color=(0.45, 0.48, 0.52), roughness=0.25) if viewer else None
+        wall_t = 0.025
         for cy, h in zip(self.step_lane_centers, self._step_heights, strict=True):
             if h <= 0.0:
                 continue
-            box = gs.morphs.Box(
-                pos=(0.5 * (DECK_X_START + DECK_X_END), cy, 0.5 * h),
-                size=(DECK_X_END - DECK_X_START, 2.0 * DECK_HALF_W, h),
-                fixed=True,
-                visualization=viewer,
-            )
-            self.terrain_contacts.append(self.scene.add_entity(box, material=material, surface=deck_surface))
+            if h > 0.03:
+                # Full-height ultra-low-friction front wall [0, 0.025] x [0, h]: prevents tire wall/corner climbing
+                wbox = gs.morphs.Box(
+                    pos=(DECK_X_START + 0.5 * wall_t, cy, 0.5 * h),
+                    size=(wall_t, 2.0 * DECK_HALF_W, h),
+                    fixed=True,
+                    visualization=viewer,
+                )
+                self.scene.add_entity(wbox, material=wall_mat, surface=wall_surface)
+                # Normal-friction backing deck [0.025, DECK_X_END] x [0, h]
+                bx0 = DECK_X_START + wall_t
+                box = gs.morphs.Box(
+                    pos=(0.5 * (bx0 + DECK_X_END), cy, 0.5 * h),
+                    size=(DECK_X_END - bx0, 2.0 * DECK_HALF_W, h),
+                    fixed=True,
+                    visualization=viewer,
+                )
+                self.terrain_contacts.append(self.scene.add_entity(box, material=material, surface=deck_surface))
+            else:
+                box = gs.morphs.Box(
+                    pos=(0.5 * (DECK_X_START + DECK_X_END), cy, 0.5 * h),
+                    size=(DECK_X_END - DECK_X_START, 2.0 * DECK_HALF_W, h),
+                    fixed=True,
+                    visualization=viewer,
+                )
+                self.terrain_contacts.append(self.scene.add_entity(box, material=material, surface=deck_surface))
 
     def _initialize_task(self):
         super()._initialize_task()
@@ -129,6 +153,9 @@ def run_trials(env, policies, cases):
     step_h = env.env_step_height.clone()
     total = len(cmd_speed)
     dt = env.control_dt
+    slide_timer = torch.zeros(total, device=env.device)
+    if getattr(env, "_allow_body_slide", False):
+        env.step_up_allow_body_slide = torch.zeros(total, dtype=torch.bool, device=env.device)
 
     active = torch.ones(total, dtype=torch.bool, device=env.device)
     fallen = torch.zeros_like(active)
@@ -157,6 +184,11 @@ def run_trials(env, policies, cases):
         lin_vel, ang_vel, _, _ = env._base_state()
         env._advance_commands(lin_vel, ang_vel, slew=True)
         obs = env.get_observations()
+        if getattr(env, "_allow_body_slide", False):
+            cur_x = env.robot.get_pos()[:, 0]
+            in_zone = (cmd_speed > 0.25) & (cur_x >= -0.15) & (cur_x <= 0.85) & ~climbed
+            slide_timer = torch.where(in_zone, slide_timer + dt, slide_timer)
+            env.step_up_allow_body_slide = in_zone & (slide_timer <= 3.5)
         actions = torch.cat([policy(obs[j * n:(j + 1) * n]) for j, policy in enumerate(policies)])
         _, _, done, extra = env.step(actions)
 
@@ -171,13 +203,13 @@ def run_trials(env, policies, cases):
 
         wheel_x = wheels[..., 0]
         wheel_bot_z = wheels[..., 2] - env.wheel_radius
-        near_edge = (wheel_x.amax(dim=1) >= -0.18) & (pos[:, 0] <= 0.15)
-        first_near = active & ~approached_contact & (wheel_x.amax(dim=1) >= -0.12)
+        near_edge = (wheel_x.amax(dim=1) >= -0.45) & (pos[:, 0] <= 0.15)
+        first_near = active & ~approached_contact & (wheel_x.amax(dim=1) >= -0.35)
         approach_vx = torch.where(first_near, vel[:, 0], approach_vx)
         approached_contact |= first_near
 
-        on_upper = (wheel_x >= -0.02) & (wheel_bot_z >= step_h[:, None] - 0.015) & (wload > 5.0)
-        on_lower = (wheel_x < -0.04) & (wheel_bot_z <= 0.025) & (wload > 5.0)
+        on_upper = (wheel_x >= -0.02) & (wheel_bot_z >= step_h[:, None] - 0.015) & (wload > 1.0)
+        on_lower = (wheel_x < -0.04) & (wheel_bot_z <= 0.025) & (wload > 1.0)
         ever_partial |= active & on_upper.any(dim=1)
 
         max_wheel_z = torch.maximum(max_wheel_z, wheel_bot_z.amax(dim=1).masked_fill(~active, 0.0))
@@ -278,6 +310,7 @@ def evaluate(args):
         episode_seconds=EVAL_S + 2.0,
         task_config=task,
         step_heights=step_heights,
+        allow_body_slide=args.allow_body_slide,
     )
     policies = load_eval_policies(env, batch)
     raw = run_trials(env, policies, cases)
@@ -339,6 +372,8 @@ def main():
     parser.add_argument("--hw-timing", action="store_true")
     parser.add_argument("--split-base", action="store_true")
     parser.add_argument("--plate-fall-force", type=float, default=0.0)
+    parser.add_argument("--allow-body-slide", action="store_true",
+                        help="Allow chassis slide-on and 360-deg leg-wrap standup during step-up trials")
     args = parser.parse_args()
     gs.init(backend=gs.cuda, seed=123, logging_level="warning")
     try:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from math import tau
+
 import torch
-from genesis.utils.geom import transform_by_quat
+from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
 from torch.nn.functional import smooth_l1_loss
 
 from robots.v02.adapter import FRONT_PLATE_PROBES, REAR_PLATE_PROBES
@@ -60,6 +62,18 @@ class StairsTaskManager:
         self.su_released = torch.zeros(n, dtype=torch.bool, device=dev)
         self.su_prev_wheel_z = torch.zeros(n, device=dev)
         self.su_prev_x = torch.zeros(n, device=dev)
+        self.su_max_x = torch.zeros(n, device=dev)
+        self.su_max_wheel_z = torch.zeros(n, device=dev)
+        self.allow_body_slide = bool(self.cfg.get("step_up_allow_body_slide", False))
+        self.standup_spawn_prob = float(self.cfg.get("step_up_standup_spawn_prob", 0.0))
+        self.su_standup_spawn = torch.zeros(n, dtype=torch.bool, device=dev)
+        self.su_belly_timer = torch.zeros(n, device=dev)
+        self.su_upright_clear_s = torch.zeros(n, device=dev)
+        self.su_slide_timer = torch.zeros(n, device=dev)
+        self.su_max_wrap_rad = torch.zeros(n, device=dev)
+        self.su_rescue_active = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._pose_indices = torch.as_tensor(env.pose_indices, dtype=torch.long, device=dev)
+        self._leg_q_indices = [env.robot.get_joint(name).qs_idx_local[0] for name in env.leg_joints]
 
         self._front_probes = env.commands.new_tensor(FRONT_PLATE_PROBES)
         self._rear_probes = env.commands.new_tensor(REAR_PLATE_PROBES)
@@ -75,6 +89,14 @@ class StairsTaskManager:
             return torch.zeros(self.env.num_envs if ids is None else ids.numel(), dtype=torch.bool, device=self.env.device)
         surf = self.env.surface if ids is None else self.env.surface[ids]
         return surf == self.step_up_surface
+
+    def is_step_up_sliding(self):
+        """Envs currently inside the bounded step-climb zone allowed to slide chassis & rotate legs 360-deg to stand up."""
+        if not self.allow_body_slide or self.step_up_surface < 0:
+            return torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.env.device)
+        pos_x = self.env.robot.get_pos()[:, 0]
+        in_zone = (pos_x >= -0.15) & (pos_x <= 0.85)
+        return self.is_step_up() & (self.su_speed > 0.25) & in_zone & (self.su_upright_clear_s < 0.30) & (self.su_slide_timer <= 3.20)
 
     def ground_height_overlay(self, points, base_z):
         """Overlay exact vertical box height for step_down and step_up lanes."""
@@ -181,8 +203,70 @@ class StairsTaskManager:
             self.su_retreat_done[su_ids] = False
             self.su_prev_wheel_z[su_ids] = 0.0
             self.su_prev_x[su_ids] = spawn_x
+            self.su_max_x[su_ids] = spawn_x
+            self.su_max_wheel_z[su_ids] = 0.0
+            self.su_standup_spawn[su_ids] = False
+            self.su_belly_timer[su_ids] = 0.0
+            self.su_upright_clear_s[su_ids] = 0.0
+            self.su_slide_timer[su_ids] = 0.0
+            self.su_max_wrap_rad[su_ids] = 0.0
+            self.su_rescue_active[su_ids] = False
 
         return height
+
+    def apply_standup_starts(self, ids, qpos):
+        """Spawn climb-speed step-up envs across the full 3-stage overhead-flip-to-standup trajectory."""
+        env = self.env
+        if not self.active or not env.auto_commands or self.standup_spawn_prob <= 0.0:
+            return
+        su_mask = self.is_step_up(ids)
+        if not su_mask.any():
+            return
+        su_rows = su_mask.nonzero(as_tuple=True)[0]
+        su_ids = ids[su_rows]
+        climb = self.su_speed[su_ids] > 0.25
+        pick = climb & (torch.rand(su_ids.numel(), device=env.device) < self.standup_spawn_prob)
+        if not pick.any():
+            return
+        rows = su_rows[pick]
+        sel_ids = su_ids[pick]
+        m = sel_ids.numel()
+        dev = env.device
+        # 3-stage zero-penetration backwards-chaining curriculum along the 180-deg overhead leg flip:
+        #   Stage A (50%): chassis firmly on step deck, legs trailing behind (83..135 deg) -> MUST flip overhead!
+        #   Stage B (25%): legs swinging up & over the top (135..235 deg)
+        #   Stage C (25%): legs arrived in front of chassis ready to touch down & stand up (235..335 deg, z-lifted for 0 penetration)
+        u_stage = torch.rand(m, device=dev)
+        stage_a = u_stage < 0.50
+        stage_b = (u_stage >= 0.50) & (u_stage < 0.75)
+        stage_c = u_stage >= 0.75
+        spawn_x = 0.16 + torch.rand(m, device=dev) * 0.18
+        theta = torch.where(
+            stage_a,
+            1.45 + torch.rand(m, device=dev) * 0.90,
+            torch.where(stage_b, 2.35 + torch.rand(m, device=dev) * 1.75, 4.10 + torch.rand(m, device=dev) * 1.75),
+        )
+        # In Stage C (front touchdown -> standup), initialize at compact height and lift base_z so knee clears step top cleanly
+        if stage_c.any():
+            c_rows = rows[stage_c]
+            c_h = 0.18 + torch.rand(c_rows.numel(), device=dev) * 0.06
+            qpos[c_rows[:, None], self._pose_indices[None, :]] = env._poses(c_h)
+        h_step = self.su_height[sel_ids]
+        # Geometry verified via MuJoCo: knee reaches -0.051m below base_z=+0.028 for theta in [240..335 deg], so lift base_z by +0.062m there
+        base_z = torch.where(stage_c, h_step + 0.090, h_step + 0.028)
+        qpos[rows, env.base_xy[0]] = spawn_x
+        qpos[rows, env.pose_indices[0]] = base_z
+        # Apply exact rigid rotation to (hip, hipknee) so closed-chain knee/spring closure error remains 0.00 mm
+        for j, q_idx in enumerate(self._leg_q_indices):
+            qpos[rows, q_idx] += theta * env.leg_direction[j]
+        env.spawn_x[sel_ids] = spawn_x
+        self.su_standup_spawn[sel_ids] = True
+        self.su_rescue_active[sel_ids] = True
+        self.su_approached[sel_ids] = True
+        self.su_prev_x[sel_ids] = spawn_x
+        self.su_max_x[sel_ids] = spawn_x
+        self.su_max_wheel_z[sel_ids] = 0.0
+        self.su_max_wrap_rad[sel_ids] = theta.clamp_max(5.85)
 
     def sample_goals(self, ids):
         """Return (mask_handled, motion[N,2], duration[N]) for step_down & step_up envs."""
@@ -249,12 +333,25 @@ class StairsTaskManager:
         su = self.is_step_up() & ~done
         if su.any():
             wheel_x = wheels[..., 0]
-            near = wheel_x.amax(dim=1) >= -0.18
+            # Front tip/plate is ~0.29m ahead of wheels, so approach zone starts by x=-0.45m
+            near = wheel_x.amax(dim=1) >= -0.45
             self.su_approached |= su & near
             on_upper = (wheel_x >= -0.02) & (wheel_bot_z >= self.su_height[:, None] - 0.015) & loaded
             on_lower = (wheel_x < -0.04) & (wheel_bot_z <= 0.025) & loaded
             self.su_ever_upper |= su & on_upper.any(dim=1)
-            self.su_cleared |= su & on_upper.all(dim=1) & (pos[:, 0] >= 0.30)
+            body_high_enough = pos[:, 2] >= self.su_height + 0.13
+            upright_now = (env.pitch_deg.abs() <= 16.0) & (env.posture[:, 0] <= 12.0)
+            cleared_upright = on_upper.all(dim=1) & (pos[:, 0] >= 0.30) & body_high_enough & upright_now
+            self.su_cleared |= su & cleared_upright
+            self.su_upright_clear_s = torch.where(
+                su & self.su_cleared & on_upper.all(dim=1) & upright_now,
+                self.su_upright_clear_s + dt,
+                torch.zeros_like(self.su_upright_clear_s),
+            )
+            on_belly = su & (pos[:, 0] > -0.10) & (pos[:, 2] < self.su_height + 0.11) & ~on_upper.all(dim=1)
+            self.su_belly_timer = torch.where(on_belly, self.su_belly_timer + dt, torch.zeros_like(self.su_belly_timer))
+            in_slide_zone = su & (self.su_speed > 0.25) & (pos[:, 0] >= -0.15) & (pos[:, 0] <= 0.85) & (self.su_upright_clear_s < 0.30)
+            self.su_slide_timer = torch.where(in_slide_zone, self.su_slide_timer + dt, self.su_slide_timer)
 
             # Mid-approach throttle release trigger
             rel_trig = su & ~self.su_released & (pos[:, 0] >= self.su_release_x)
@@ -297,12 +394,15 @@ class StairsTaskManager:
         override_val = torch.zeros(env.num_envs, device=env.device)
         relax_height = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
 
-        # Plate contact impulse penalty (applies on all surfaces when split base is active)
+        # Plate contact impulse penalty (strict on step_down/flat; high-impact slam only during step_up body-slide)
         plate_w = float(self.cfg["plate_contact_impulse_weight"])
         if plate_w > 0.0 and env.plate_links:
             plate_f = contact[:, env.plate_links].norm(dim=-1).amax(dim=1).nan_to_num(0.0)
-            plate_excess = (plate_f - 3.0).clamp_min(0.0)
-            reward -= plate_w * (plate_excess / 25.0).clamp_max(4.0)
+            sliding = self.is_step_up_sliding()
+            thresh = torch.where(sliding, torch.full_like(plate_f, 80.0), torch.full_like(plate_f, 3.0))
+            denom = torch.where(sliding, torch.full_like(plate_f, 120.0), torch.full_like(plate_f, 25.0))
+            plate_excess = (plate_f - thresh).clamp_min(0.0)
+            reward -= plate_w * (plate_excess / denom).clamp_max(4.0)
 
         # ---- 1. Step-Down Rewards ----
         sd = self.is_step_down() & ~fallen
@@ -362,31 +462,150 @@ class StairsTaskManager:
             on_upper = (wheel_x >= -0.02) & (wheel_bot_z >= self.su_height[:, None] - 0.015) & loaded
             on_lower = (wheel_x < -0.04) & (wheel_bot_z <= 0.025) & loaded
             wheel_lin_v = wheel_vel * env.wheel_direction * env.wheel_radius
+            low_cmd = self.su_speed <= 0.25
 
-            climbing = su & ~self.su_stalled & ~self.su_released & (env.goals[:, 0] > 0.05)
-            near_climb = climbing & (wheel_x.amax(dim=1) >= -0.35) & ~self.su_cleared
+            # Climbable commands always keep climbing incentive; low-speed commands transition to safe exit on stall
+            climbing = su & ~self.su_released & (env.goals[:, 0] > 0.05) & (~low_cmd | ~self.su_stalled)
+            near_climb = climbing & (wheel_x.amax(dim=1) >= -0.65) & ~self.su_cleared
             relax_height |= near_climb
 
-            # Dense wheel lift + body lift + forward progress + upper-deck support + edge clearance
-            h_norm = self.su_height.clamp_min(0.02)
-            lift_frac = (wheel_bot_z.clamp_min(0.0) / h_norm[:, None]).clamp(0.0, 1.0).mean(dim=1)
-            body_lift = ((pos[:, 2] - 0.13) / h_norm).clamp(0.0, 1.2)
+            # Non-farmable potential-based progress (only rewards NEW max_x and NEW max_wheel_z!)
+            h_norm = self.su_height.clamp_min(0.04)
+            clamped_x = pos[:, 0].clamp(-0.55, 0.55)
+            prev_max_x = self.su_max_x.clamp(-0.55, 0.55)
+            dx_new = (clamped_x - prev_max_x).clamp_min(0.0)
+            max_z_cap = (self.su_height + 0.35) if self.allow_body_slide else 0.30
+            wheel_mean_z = torch.minimum(wheel_bot_z.clamp_min(0.0), max_z_cap[:, None] if self.allow_body_slide else torch.full_like(wheel_bot_z, 0.30)).mean(dim=1)
+            dz_new = (wheel_mean_z - self.su_max_wheel_z).clamp_min(0.0)
+            self.su_max_x = torch.where(su, torch.maximum(self.su_max_x, pos[:, 0]), self.su_max_x)
+            self.su_max_wheel_z = torch.where(su, torch.maximum(self.su_max_wheel_z, wheel_mean_z), self.su_max_wheel_z)
+
             prog_w = float(self.cfg["step_up_progress_weight"])
             if prog_w > 0.0:
-                fwd_prog = lin_vel[:, 0].clamp(0.0, 1.0)
-                climb_term = 1.4 * lift_frac + 0.5 * body_lift + 0.8 * fwd_prog
+                # One-time climb progress (divided by dt so net episode return is scale-invariant & non-farmable)
+                potential_gain = (5.5 * dx_new + 8.0 * (dz_new / h_norm)) / dt
+                # Active wheel lift strictly above floor (> 15mm, zero when resting on lower floor)
+                active_lift = ((wheel_bot_z.clamp_min(0.0) - 0.015).clamp_min(0.0) / h_norm[:, None]).clamp(0.0, 1.3).mean(dim=1)
+                # Upward jump / standup impulse reward when blocked at step wall or rising from belly on step
+                wall_blocked = ~low_cmd & self.su_approached & (lin_vel[:, 0] < 0.30) & (pos[:, 0] < 0.35) & (pos[:, 2] < self.su_height + 0.16)
+                jump_up = torch.where(wall_blocked, lin_vel[:, 2].clamp(0.0, 2.0), zero)
+                # Strong stall / lazy-belly penalties on climbable commands so resting on step without standing up is negative
+                climb_stall_pen = (~low_cmd & (self.su_stall_timer > 0.25) & (pos[:, 0] < 0.25)).float()
+                belly_pen = (~low_cmd & (self.su_belly_timer > 0.30)).float()
+                # Primary real-robot climb shaping (chassis onto step -> actively RETRACT legs to clear top -> plant & stand):
+                # Discourage futile tire spinning against the smooth vertical face while rewarding leg compression over the lip.
+                hip_pos = torch.stack([h.get_anchor_pos() for h in env.hips], dim=1)
+                rel_w = (wheels - hip_pos).contiguous()
+                leg_len = rel_w.norm(dim=-1).mean(dim=1)
+                retract_zone = ~low_cmd & (pos[:, 0] >= -0.06) & ~self.su_cleared & ~on_upper.all(dim=1) & ~self.su_rescue_active
+                retract_score = ((0.24 - leg_len) / 0.08).clamp(0.0, 1.0)
+                wheel_above_step = (wheel_bot_z >= self.su_height[:, None] - 0.010).float().mean(dim=1)
+                wheel_over_edge = (wheel_x >= 0.01).float().mean(dim=1)
+                wall_spin_pen = torch.where(
+                    retract_zone & (wheel_x.amin(dim=1) < 0.01) & (wheel_bot_z.amin(dim=1) < self.su_height - 0.015),
+                    (wheel_lin_v.mean(dim=1) - 0.50).clamp(0.0, 3.0),
+                    zero,
+                )
+                wrap_progress = torch.where(
+                    ~low_cmd & (pos[:, 0] >= -0.06) & ~self.su_cleared,
+                    2.2 * torch.where(retract_zone, retract_score, zero)
+                    + 2.0 * wheel_above_step
+                    + 2.8 * (wheel_above_step * wheel_over_edge)
+                    - 1.0 * wall_spin_pen,
+                    zero,
+                )
+                # Fallback-only overhead 180-deg locked-knee leg-flip guidance:
+                # Preserves fast retract-and-plant climbing as the primary strategy; activates ONLY when the chassis has
+                # already dropped onto the step deck with legs trailing behind (or from fallback standup starts).
+                overhead_bonus = zero
+                rescue_must_finish_flip = torch.zeros_like(su)
+                if self.allow_body_slide:
+                    q_w = quat[:, None, :].expand(-1, 2, -1).contiguous()
+                    rel_body = inv_transform_by_quat(rel_w, q_w)
+                    phi_wrap = torch.remainder(torch.atan2(-rel_body[..., 0], -rel_body[..., 2]), tau).mean(dim=1)
+                    on_deck_unsettled = ~low_cmd & (pos[:, 0] >= -0.02) & ~self.su_cleared & ~on_upper.all(dim=1)
+                    dropped_trailing = (
+                        on_deck_unsettled
+                        & (pos[:, 0] >= 0.02)
+                        & (pos[:, 2] < self.su_height + 0.10)
+                        & (phi_wrap >= 1.25)
+                        & (phi_wrap <= 4.20)
+                    )
+                    self.su_rescue_active |= su & dropped_trailing
+                    rescue_on = on_deck_unsettled & self.su_rescue_active
+                    # Initialize su_max_wrap_rad at the moment fallback engages so it cannot farm the initial offset
+                    first_enter = dropped_trailing & (self.su_max_wrap_rad == 0.0)
+                    self.su_max_wrap_rad = torch.where(first_enter, phi_wrap, self.su_max_wrap_rad)
+                    # Monotonic non-farmable wrap progress along the overhead arc (80..338 deg)
+                    d_wrap = phi_wrap - self.su_max_wrap_rad
+                    valid_adv = rescue_on & (d_wrap > 0.0) & (d_wrap < 1.0) & (phi_wrap <= 5.90)
+                    d_wrap_new = torch.where(valid_adv, d_wrap, zero)
+                    self.su_max_wrap_rad = torch.where(valid_adv, phi_wrap, self.su_max_wrap_rad)
+                    # Unified hip angular velocity (>0 means rotating backward->up->overhead->front)
+                    leg_vel = env.robot.get_dofs_velocity(env.leg_dofs) * env.leg_direction
+                    hip_vel_u = 0.5 * (leg_vel[:, 0] + leg_vel[:, 1])
+                    # Gentle knee-lock shaping while swinging overhead (70..250 deg)
+                    cur_leg = env.robot.get_dofs_position(env.leg_dofs)
+                    nom_leg = env._poses(env.commands[:, 2])[:, env.leg_columns]
+                    d_leg = (cur_leg - nom_leg) * env.leg_direction
+                    d_leg = d_leg - tau * torch.round(d_leg / tau)
+                    diff_l = d_leg[:, 2] - d_leg[:, 0]
+                    diff_l = (diff_l - tau * torch.round(diff_l / tau)).abs()
+                    diff_r = d_leg[:, 3] - d_leg[:, 1]
+                    diff_r = (diff_r - tau * torch.round(diff_r / tau)).abs()
+                    knee_lock = torch.exp(-((0.5 * (diff_l + diff_r)) / 0.35).square())
+                    in_overhead_arc = rescue_on & (phi_wrap >= 1.15) & (phi_wrap <= 4.35)
+                    # Controlled forward-wrap velocity reward (target ~3.5 rad/s) & reverse-pull penalty inside rescue arc
+                    wrap_vel_rew = (hip_vel_u / 3.5).clamp(0.0, 1.0)
+                    rev_pull_pen = (-hip_vel_u - 0.35).clamp(0.0, 4.0)
+                    # Front touchdown sector (235..345 deg): guide smooth landing & suppress nose-up backflip (pitch < -25 deg)
+                    in_front_land = rescue_on & (phi_wrap >= 4.10) & (phi_wrap <= 6.05)
+                    backflip_pen = ((-env.pitch_deg - 25.0).clamp_min(0.0) / 20.0).square().clamp_max(4.0)
+                    # Once in rescue mode, require completing the overhead arc (>= 255 deg) before unlocking standing bonus
+                    rescue_must_finish_flip = self.su_rescue_active & (self.su_max_wrap_rad < 4.45)
+                    # After overhead flip lands on deck (su_max_wrap_rad >= 4.45), strongly penalize backing off the cliff
+                    # so the robot levels its pitch on the deck (via leg tuck / small reverse) instead of reversing off x<0!
+                    post_flip = self.su_rescue_active & (self.su_max_wrap_rad >= 4.45) & ~self.su_cleared
+                    backoff_pen = torch.where(
+                        post_flip & (pos[:, 0] < 0.24),
+                        4.0 * (-lin_vel[:, 0]).clamp(0.0, 1.5) + 3.0 * (pos[:, 0] < 0.02).float(),
+                        zero,
+                    )
+                    stay_on_deck_bonus = torch.where(
+                        post_flip & on_upper.all(dim=1) & (pos[:, 0] >= 0.22),
+                        3.5 * torch.exp(-(env.pitch_deg / 22.0).square()),
+                        zero,
+                    )
+                    overhead_bonus = (
+                        4.0 * (d_wrap_new / dt)
+                        + torch.where(in_overhead_arc, 1.4 * knee_lock + 1.5 * wrap_vel_rew - 1.2 * rev_pull_pen, zero)
+                        + torch.where(in_front_land, 2.5 - 2.5 * backflip_pen, zero)
+                        + stay_on_deck_bonus
+                        - backoff_pen
+                    )
+                climb_term = (
+                    potential_gain + 2.5 * active_lift + 1.5 * jump_up + wrap_progress + overhead_bonus
+                    - 2.5 * climb_stall_pen - 2.0 * belly_pen
+                )
                 reward += prog_w * torch.where(near_climb, climb_term.nan_to_num(0.0), zero)
-                # Reward upper deck wheel support and full body clearance
+                # Continuous reward ONLY for actually getting wheels onto the upper deck, standing tall, and clearing the step
                 upper_count = on_upper.float().sum(dim=1)
-                upright = torch.exp(-(gravity[:, 0] / 0.25).square()) * torch.exp(-(gravity[:, 1] / 0.20).square())
-                support_term = upright * (1.0 * upper_count + 2.2 * self.su_cleared.float())
-                reward += prog_w * torch.where(climbing, support_term.nan_to_num(0.0), zero)
+                stand_height = ((pos[:, 2] - self.su_height - 0.03) / 0.16).clamp(0.0, 1.0)
+                upright = torch.exp(-(gravity[:, 0] / 0.22).square()) * torch.exp(-(gravity[:, 1] / 0.18).square())
+                support_term = (
+                    1.5 * upper_count
+                    + upright * (2.5 * upper_count + 6.0 * on_upper.all(dim=1).float() * stand_height + 8.0 * self.su_cleared.float())
+                )
+                # Suppress premature standing reward in fallback mode until overhead flip actually reaches front sector
+                reward += prog_w * torch.where(climbing & ~rescue_must_finish_flip, support_term.nan_to_num(0.0), zero)
 
+            # Safe-exit regime: low-speed stall or mid-approach throttle release (no safe-harbor arbitrage on climb speeds)
+            safe_stall = su & low_cmd & self.su_stalled & ~self.su_released
             # Stall Case A: stuck at lower level -> stop pushing forward, hold calm upright balance
-            lower_stall = su & self.su_stalled & ~self.su_ever_upper & ~self.su_released
+            lower_stall = safe_stall & ~self.su_ever_upper
             # Stall Case B: partially climbed & stuck -> controlled retreat to lower floor, then stop
-            partial_retreat = su & self.su_stalled & self.su_ever_upper & ~self.su_retreat_done
-            partial_settled = su & self.su_stalled & self.su_ever_upper & self.su_retreat_done
+            partial_retreat = safe_stall & self.su_ever_upper & ~self.su_retreat_done
+            partial_settled = safe_stall & self.su_ever_upper & self.su_retreat_done
 
             hold_still = lower_stall | partial_settled | (su & self.su_released)
             override_mask |= hold_still | partial_retreat
@@ -395,11 +614,12 @@ class StairsTaskManager:
 
             exit_w = float(self.cfg["step_up_safe_exit_weight"])
             if exit_w > 0.0:
-                upright = torch.exp(-(gravity[:, 0] / 0.18).square()) * torch.exp(-(gravity[:, 1] / 0.15).square())
-                calm_v = torch.exp(-(lin_vel[:, :2].norm(dim=1) / 0.10).square())
-                calm_w = torch.exp(-(wheel_lin_v.abs().mean(dim=1) / 0.15).square())
-                push_pen = (wheel_lin_v.mean(dim=1) - 0.10).clamp_min(0.0).square()
-                hold_term = upright * (0.6 * calm_v + 0.6 * calm_w + 0.4 * on_lower.all(dim=1).float()) - 1.5 * push_pen
+                upright = torch.exp(-(gravity[:, 0] / 0.10).square()) * torch.exp(-(gravity[:, 1] / 0.12).square())
+                calm_v = torch.exp(-(lin_vel[:, :2].norm(dim=1) / 0.08).square())
+                calm_w = torch.exp(-(wheel_lin_v.abs().mean(dim=1) / 0.12).square())
+                push_pen = (wheel_lin_v.mean(dim=1) - 0.08).clamp_min(0.0).square()
+                lean_pen = (gravity[:, 0].abs() - 0.10).clamp_min(0.0).square() * 12.0
+                hold_term = upright * (0.7 * calm_v + 0.7 * calm_w + 0.4 * on_lower.all(dim=1).float()) - 1.5 * push_pen - lean_pen
                 reward += exit_w * torch.where(hold_still, hold_term.nan_to_num(0.0), zero)
                 retreat_prog = (-lin_vel[:, 0]).clamp(0.0, 0.40) / 0.25
                 retreat_term = upright * (0.8 * retreat_prog + 0.6 * on_lower.float().mean(dim=1))

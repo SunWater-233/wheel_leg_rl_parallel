@@ -145,6 +145,10 @@ def sample_height_goals(env, ids):
         height = torch.where(sampler.start_stop_env[ids], nominal, height)
     if env.low_rough_slope is not None:
         height = torch.where(env.low_rough_slope[ids], height.clamp_max(env.height_nominal), height)
+    stairs_task = getattr(env, "stairs_task", None)
+    if stairs_task is not None and stairs_task.active:
+        on_stair = stairs_task.is_step_up(ids) | stairs_task.is_step_down(ids)
+        height = torch.where(on_stair, env.goals[ids, 2], height)
     env.goals[ids, 2] = height
     if env.forward_drop:
         approaching = (env.surface[ids] == env.cliff_surface) & ~env.drop_touched[ids]

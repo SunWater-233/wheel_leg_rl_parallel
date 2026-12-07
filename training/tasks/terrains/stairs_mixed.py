@@ -145,11 +145,31 @@ class StairsMixedLanes(ScutGroundLanes):
         for _lane, cy, h in self.step_down_boxes_meta:
             if h > 0.0:
                 yield (0.0, cy, 0.5 * h), (self.step_down_half_length, self.step_down_half_width, 0.5 * h)
+        # Step-up backing deck starts at x_start + wall_t (normal friction);
+        # full-height vertical front face [x_start, x_start + wall_t] x [0, h] is ultra-low-friction (mu=0.02)
+        # so tires CANNOT climb the vertical face or top corner by friction — robot must land chassis & retract/flip legs!
+        wall_t = 0.025
         for _lane, cy, h in self.step_up_boxes_meta:
-            if h > 0.0:
+            if h <= 0.0:
+                continue
+            if h > 0.03:
+                bx0 = self.step_up_x_start + wall_t
+                yield (0.5 * (bx0 + self.step_up_x_end), cy, 0.5 * h), (
+                    0.5 * (self.step_up_x_end - bx0), self.step_up_half_width, 0.5 * h
+                )
+            else:
                 cx = 0.5 * (self.step_up_x_start + self.step_up_x_end)
                 hl = 0.5 * (self.step_up_x_end - self.step_up_x_start)
                 yield (cx, cy, 0.5 * h), (hl, self.step_up_half_width, 0.5 * h)
+
+    def low_friction_wall_boxes(self):
+        """Full-height ultra-low-friction front face [0, 0.025] x [0, h] preventing unrealistic tire wall-climbing."""
+        wall_t = 0.025
+        for _lane, cy, h in self.step_up_boxes_meta:
+            if h > 0.03:
+                yield (self.step_up_x_start + 0.5 * wall_t, cy, 0.5 * h), (
+                    0.5 * wall_t, self.step_up_half_width, 0.5 * h
+                )
 
     def describe(self, surface_index, variant):
         surface = self.surfaces[surface_index]

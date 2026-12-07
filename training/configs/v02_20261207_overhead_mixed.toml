@@ -1,0 +1,146 @@
+extends = "v02_rma_scratch_finetune_support_diff_polish.toml"
+
+# Stage 2 (2026-12-07 overhead-flip): Unified Mixed Consolidation preserving overhead 180-deg leg-flip
+# standup on 100/150/200/220 mm stairs, 200 mm zero-plate step-down, 2.5 m/s flat speed, and all legacy checks.
+[task]
+episode_seconds = 18.0
+use_cad_base_hull = false
+use_cad_split_base = true
+
+[task.termination]
+instant_pitch_deg = 37.0
+sustained_pitch_deg = 25.0
+sustained_pitch_seconds = 0.45
+plate_fall_force_n = 10.0
+
+[task.locomotion]
+terrain = "stairs_mixed"
+terrain_traversal = true
+leg_action_scale = 0.50
+leg_offset_limit = 3.50
+stairs_flat_fraction = 0.35
+stairs_legacy_fraction = 0.08
+step_down_fraction = 0.27
+step_up_fraction = 0.30
+step_down_heights = [0.10, 0.20, 0.24]
+step_down_variant_weights = [0.15, 0.65, 0.20]
+step_up_heights = [0.12, 0.18, 0.22]
+step_up_variant_weights = [0.22, 0.38, 0.40]
+stationary_episode_fraction = 0.16
+direct_velocity_commands = true
+direct_velocity_probability = 0.50
+command_acceleration_levels = [3.0, 4.0]
+command_acceleration_weights = [0.30, 0.70]
+manual_forward_acceleration = 4.0
+low_recovery.flat_episode_fraction = 0.06
+
+[task.locomotion.terrain_curriculum]
+enabled = false
+
+[task.locomotion.events]
+push_vel_xy = 0.22
+air_drop_flat_fraction = 0.05
+
+[task.locomotion.events.leg_roll_impact]
+episode_fraction = 0.25
+
+[task.locomotion.special_mode_commands]
+enabled = true
+rel_standing_envs = 0.10
+rel_zero_yaw_envs = 0.60
+resampling_time_range = [3.5, 5.5]
+min_episode_time = 0.5
+normal_forward_range = [-2.5, 2.5]
+normal_yaw_range = [-3.0, 3.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_straight"
+rel_envs = 0.68
+lin_vel_x = [[-2.5, -1.0], [1.0, 2.5]]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "precision_turn"
+rel_envs = 0.12
+lin_vel_x = [0.0, 0.0]
+ang_vel_z = [[-2.95, -2.65], [-2.1, -1.9], [-1.3, -1.1], [1.1, 1.3], [1.9, 2.1], [2.65, 2.95]]
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.25
+speed_range = [1.0, 2.5]
+drive_seconds = [2.5, 4.0]
+stop_seconds = [2.0, 3.0]
+acceleration = 4.0
+
+[task.locomotion.stairs_task]
+step_down_speeds = [0.35, 0.55, 0.80, 1.20]
+step_down_height_range = [0.20, 0.28]
+step_down_skew_rad = 0.28
+step_down_edge_release_prob = 0.45
+step_down_landing_release_prob = 0.35
+step_down_brake_accel = 4.0
+step_up_climb_speeds = [0.75, 1.05, 1.35, 1.75]
+step_up_low_speeds = [0.10, 0.20]
+step_up_low_speed_prob = 0.24
+step_up_height_range = [0.27, 0.325]
+step_up_skew_rad = 0.18
+step_up_mid_release_prob = 0.10
+step_up_stall_window_s = 0.45
+step_up_allow_body_slide = true
+step_up_standup_spawn_prob = 0.15
+plate_contact_impulse_weight = 5.5
+step_down_edge_pitch_rate_weight = 1.2
+step_down_clearance_weight = 5.5
+step_down_brake_slip_weight = 5.0
+step_up_progress_weight = 5.8
+step_up_safe_exit_weight = 4.5
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 8.0
+forward_error_width = 0.08
+forward_error_scale = 3.0
+forward_upright_pitch_scale = 0.55
+pitch_penalty_weight = 0.85
+ground_pitch_error_weight = 0.12
+ground_pitch_rate_weight = 0.05
+
+[task.scut_rough_reward.motion]
+action_delta_weight = 0.004
+leg_action_curvature_weight = 0.03
+leg_action_overflow_weight = 0.03
+leg_diff_curvature_weight = 2.0
+leg_velocity_weight = 0.0008
+wheel_action_curvature_weight = 0.004
+wheel_acceleration_weight = 2e-8
+
+[task.scut_rough_reward.regularization]
+torque_weight = 1e-5
+body_angular_velocity_weight = 0.08
+nonwheel_contact_weight = 0.6
+airborne_nonwheel_contact_extra_weight = 10.0
+fall_weight = 200.0
+
+[task.scut_rough_reward.braking]
+enabled = true
+preserve_across_airborne = true
+terrain_surfaces = true
+recontact_trigger = true
+recovery_seconds = 1.5
+pitch_rate_weight = 0.55
+recovery_pitch_weight = 0.85
+recovery_speed_weight = 1.4
+distance_tolerance = 0.04
+distance_scale = 0.12
+distance_weight = 2.4
+
+[ppo]
+save_interval = 20
+max_action_std = 0.20
+init_checkpoint_min_std = 0.14
+
+[ppo.algorithm]
+learning_rate = 1.0e-4
+schedule = "fixed"
+num_mini_batches = 16
+clip_param = 0.2
+entropy_coef = 0.002

@@ -513,6 +513,12 @@ def validate_settings(settings):
         limit = locomotion[name]
         if not isfinite(limit) or limit <= 0:
             raise ValueError(f"task.locomotion.{name} must be finite and positive")
+    leg_action_scale = locomotion.get("leg_action_scale", 0.0)
+    if not isfinite(leg_action_scale) or leg_action_scale < 0.0:
+        raise ValueError("task.locomotion.leg_action_scale must be finite and nonnegative")
+    leg_offset_limit = locomotion.get("leg_offset_limit", 0.35)
+    if not isfinite(leg_offset_limit) or leg_offset_limit <= 0.0:
+        raise ValueError("task.locomotion.leg_offset_limit must be finite and positive")
     wheel_armature = locomotion["wheel_armature"]
     if not isfinite(wheel_armature) or wheel_armature < 0.0:
         raise ValueError("task.locomotion.wheel_armature must be finite and nonnegative")

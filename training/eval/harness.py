@@ -20,6 +20,12 @@ def configure_eval_locomotion(locomotion: dict, batch: CheckpointBatch) -> None:
     if rma_settings:
         locomotion["rma_mode"] = "student"
         locomotion["rma_history_steps"] = max(cfg["rma_history_steps"] for cfg in rma_settings)
+    leg_scales = {float(cfg["task"]["locomotion"].get("leg_action_scale", 0.0)) for cfg, _ in batch.snapshots}
+    leg_limits = {float(cfg["task"]["locomotion"].get("leg_offset_limit", 0.35)) for cfg, _ in batch.snapshots}
+    if len(leg_scales) == 1:
+        locomotion["leg_action_scale"] = next(iter(leg_scales))
+    if len(leg_limits) == 1:
+        locomotion["leg_offset_limit"] = next(iter(leg_limits))
 
 
 def load_eval_policies(env, batch: CheckpointBatch, *, ppo_override: dict | None = None):

@@ -1,0 +1,93 @@
+extends = "v02_20261207_m49_anchored_v3.toml"
+
+# ppo_v5 (from ppo_v3/model_40.pt, 80 iters @ 4096 envs on hjcComputer):
+# Root cause of cmd=+2.5 m/s forward dip was diagnosed:
+# (1) Only ~1.5% of 4096 envs ever sampled flat cmd_vx in [+2.2, +2.5], while 34% step_up envs ran +1.0..+2.0
+#     with wall-hit slowdown, creating an extrapolation dip at +2.5 m/s (reverse -2.5 m/s was already 0.84x LQR).
+# (2) forward_error_width=0.25 gave exp(-1.3^2/0.25)=0.001 (vanishing gradient) at the +2.5 m/s dip.
+# Fix: dedicated dash_high_fwd mode ([1.8, 2.5], rel_envs=0.30) + wider forward_error_width=0.50 & scale=1.35
+# + tighter height tracking (weight=1.8, scale=15.0) while keeping model_49's stiff pitch & flat_leg_offset_limit=0.36.
+[task.locomotion]
+stairs_flat_fraction = 0.48
+stairs_legacy_fraction = 0.04
+step_down_fraction = 0.16
+step_up_fraction = 0.32
+stationary_episode_fraction = 0.20
+
+[task.locomotion.special_mode_commands]
+rel_standing_envs = 0.15
+rel_zero_yaw_envs = 0.45
+resampling_time_range = [2.4, 4.2]
+min_episode_time = 0.4
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_high_fwd"
+rel_envs = 0.30
+lin_vel_x = [1.8, 2.5]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_straight"
+rel_envs = 0.20
+lin_vel_x = [[-2.5, -1.0], [1.0, 1.8]]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash"
+rel_envs = 0.14
+lin_vel_x = [[-2.5, -1.2], [1.2, 2.5]]
+ang_vel_z = [-4.0, 4.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "precision_turn"
+rel_envs = 0.18
+lin_vel_x = [0.0, 0.0]
+ang_vel_z = [[-2.95, -2.65], [-2.1, -1.9], [-1.3, -1.1], [1.1, 1.3], [1.9, 2.1], [2.65, 2.95]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_low"
+rel_envs = 0.10
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-7.0, -4.5], [4.5, 7.0]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_mid"
+rel_envs = 0.08
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-10.0, -7.0], [7.0, 10.0]]
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.28
+speed_range = [1.0, 2.5]
+drive_seconds = [2.2, 4.0]
+stop_seconds = [2.5, 4.5]
+acceleration = 4.0
+
+[task.locomotion.stairs_task]
+step_up_progress_weight = 7.5
+step_up_safe_exit_weight = 5.0
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 5.5
+forward_error_clip = 2.0
+forward_error_width = 0.50
+forward_error_scale = 1.35
+forward_upright_pitch_scale = 0.28
+pitch_penalty_weight = 2.4
+ground_pitch_error_weight = 0.40
+ground_pitch_rate_weight = 0.14
+height_reward_weight = 1.8
+height_error_scale = 15.0
+
+[ppo]
+save_interval = 20
+max_action_std = 0.085
+init_checkpoint_min_std = 0.055
+
+[ppo.algorithm]
+learning_rate = 8e-5
+schedule = "adaptive"
+desired_kl = 0.012
+num_mini_batches = 24
+clip_param = 0.18
+entropy_coef = 0.0008

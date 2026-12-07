@@ -1,0 +1,98 @@
+extends = "v02_20261207_m49_anchored_v3.toml"
+
+# ppo_v6 (from init_bc_v3/model_bc_m49_unified_v3.pt, 60 iters @ 4096 envs on hjcComputer):
+# Cleanest model_49-anchored consolidation:
+# - Initialized from bc_v3 (1024 envs, explicit +-1.0..+-2.5 m/s flat & height coverage, zero +2.5 dip at iter 0),
+# - Symmetric high-speed flat modes (dash_high_fwd [1.8, 2.5] + dash_high_rev [-2.5, -1.8]),
+# - Balanced model_49 speed-vs-pitch weights (forward_error_scale=0.85, pitch_penalty=2.4) + strong height tracking,
+# - Smooth-wall step-up (32%) + bidirectional vertical step-down (16%) + 180-deg overhead flip fallback.
+[task.locomotion]
+stairs_flat_fraction = 0.48
+stairs_legacy_fraction = 0.04
+step_down_fraction = 0.16
+step_up_fraction = 0.32
+stationary_episode_fraction = 0.22
+
+[task.locomotion.special_mode_commands]
+rel_standing_envs = 0.16
+rel_zero_yaw_envs = 0.45
+resampling_time_range = [2.4, 4.2]
+min_episode_time = 0.5
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_high_fwd"
+rel_envs = 0.22
+lin_vel_x = [1.8, 2.5]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_high_rev"
+rel_envs = 0.14
+lin_vel_x = [-2.5, -1.8]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_mid"
+rel_envs = 0.16
+lin_vel_x = [[-1.8, -0.8], [0.8, 1.8]]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash"
+rel_envs = 0.12
+lin_vel_x = [[-2.5, -1.2], [1.2, 2.5]]
+ang_vel_z = [-4.0, 4.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "precision_turn"
+rel_envs = 0.18
+lin_vel_x = [0.0, 0.0]
+ang_vel_z = [[-2.95, -2.65], [-2.1, -1.9], [-1.3, -1.1], [1.1, 1.3], [1.9, 2.1], [2.65, 2.95]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_low"
+rel_envs = 0.10
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-7.0, -4.5], [4.5, 7.0]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_mid"
+rel_envs = 0.08
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-10.0, -7.0], [7.0, 10.0]]
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.28
+speed_range = [1.0, 2.5]
+drive_seconds = [2.2, 4.0]
+stop_seconds = [2.5, 4.5]
+acceleration = 4.0
+
+[task.locomotion.stairs_task]
+step_up_progress_weight = 7.4
+step_up_safe_exit_weight = 5.0
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 4.2
+forward_error_clip = 2.0
+forward_error_width = 0.30
+forward_error_scale = 0.85
+forward_upright_pitch_scale = 0.28
+pitch_penalty_weight = 2.4
+ground_pitch_error_weight = 0.40
+ground_pitch_rate_weight = 0.14
+height_reward_weight = 1.6
+height_error_scale = 14.0
+
+[ppo]
+save_interval = 15
+max_action_std = 0.08
+init_checkpoint_min_std = 0.055
+
+[ppo.algorithm]
+learning_rate = 5e-5
+schedule = "adaptive"
+desired_kl = 0.010
+num_mini_batches = 24
+clip_param = 0.15
+entropy_coef = 0.0007

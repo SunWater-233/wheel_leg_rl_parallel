@@ -130,6 +130,18 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
                     visualization=viewer,
                 )
                 self.terrain_contacts.append(self.scene.add_entity(box, material=material, surface=deck_surface))
+            if hasattr(self.lanes, "low_friction_wall_boxes"):
+                wall_mat = gs.materials.Rigid(friction=0.02)
+                wall_surf = gs.surfaces.Default(color=(0.45, 0.48, 0.52), roughness=0.25) if viewer else None
+                for center, half_size in self.lanes.low_friction_wall_boxes():
+                    wbox = gs.morphs.Box(
+                        pos=center,
+                        size=tuple(2 * extent for extent in half_size),
+                        fixed=True,
+                        visualization=viewer,
+                    )
+                    # Do NOT append wall to terrain_contacts so domain friction randomization does NOT raise wall friction!
+                    self.scene.add_entity(wbox, material=wall_mat, surface=wall_surf)
 
     def _make_lanes(self, settings):
         return TERRAIN_LANES[settings["terrain"]](settings)
@@ -143,6 +155,10 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
     def _set_drives(self):
         settings = self.cfg["locomotion"]
         self.leg_torque_limit = settings["leg_torque_limit"]
+        leg_scale_override = float(settings.get("leg_action_scale", 0.0))
+        if leg_scale_override > 0.0:
+            self.leg_action_scale = leg_scale_override
+        self.leg_offset_limit = float(settings.get("leg_offset_limit", 0.35))
         self.wheel_torque_limit = settings["wheel_torque_limit"]
         self.wheel_target_delay_steps = settings["wheel_target_delay_steps"]
         leg_delay_range = settings["leg_target_delay_steps"]
@@ -587,6 +603,8 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         nominal_yaw = self._yaw_from_quat(qpos[:, self.base_quat])
         if self.recovery_fraction:
             self._sample_recovery_starts(ids, qpos, stance[:, 0])
+        if getattr(self, "stairs_task", None) is not None and self.stairs_task.active:
+            self.stairs_task.apply_standup_starts(ids, qpos)
         air_drop_rows, air_drop_vel, init_base_vel = apply_reset_events(self, ids, qpos)
         self.robot.set_qpos(qpos, envs_idx=ids, zero_velocity=True)
         if init_base_vel is not None and (init_base_vel != 0.0).any():
@@ -807,7 +825,7 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
 
     def _leg_position_targets(self, actions):
         nominal = self._poses(self.commands[:, 2])[:, self.leg_columns]
-        offsets = (actions[:, :4] * self.leg_action_scale).clamp(-0.35, 0.35)
+        offsets = (actions[:, :4] * self.leg_action_scale).clamp(-self.leg_offset_limit, self.leg_offset_limit)
         targets = nominal + offsets * self.leg_direction + self.leg_bias
         # The position servo needs the equivalent target nearest the current joint angle.
         current = self.robot.get_dofs_position(self.leg_dofs)
@@ -877,6 +895,25 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         body_contact = contact[:, self.body_links].norm(dim=-1).amax(dim=1) > 10.0
         if self.plate_links and self.plate_fall_force_n > 0.0:
             body_contact = body_contact | (contact[:, self.plate_links].norm(dim=-1).amax(dim=1) > self.plate_fall_force_n)
+        # Step-up body-slide / 360-deg leg-wrap mode: allow chassis & guide wheels to slide/rest on step while
+        # legs swing backward or rotate around to stand up; still protect gimbal turret & reject upside-down flips.
+        allow_slide = None
+        stairs_task = getattr(self, "stairs_task", None)
+        if stairs_task is not None and stairs_task.active and stairs_task.allow_body_slide:
+            allow_slide = stairs_task.is_step_up_sliding()
+        else:
+            eval_slide = getattr(self, "step_up_allow_body_slide", False)
+            if isinstance(eval_slide, torch.Tensor):
+                allow_slide = eval_slide
+            elif eval_slide:
+                allow_slide = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        if allow_slide is not None and allow_slide.any():
+            turret_links = [i for i in self.body_links if i != self.robot.get_link("base_link").idx_local]
+            turret_hit = (
+                contact[:, turret_links].norm(dim=-1).amax(dim=1) > 10.0
+                if turret_links else torch.zeros_like(body_contact)
+            )
+            body_contact = torch.where(allow_slide, turret_hit, body_contact)
         clearance = height
         out_of_bounds = False
         if self.ground is not None:
@@ -887,7 +924,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
                     x = x - self.spawn_x
                 torch.maximum(self.traversal_distance, x.abs(), out=self.traversal_distance)
             surface_z = self.ground_height_at(pos)
-            clearance = height - surface_z.nan_to_num()
+            # On vertical step edges, wheels may still be climbing from the lower level while base_link
+            # crosses x=0; measure collapse clearance against the lower of body-under and wheel-under ground.
+            wheels = torch.stack([w.get_anchor_pos() for w in self.wheels], dim=1)
+            wheel_surface_z = self.ground_height_at(wheels).nan_to_num(0.0).amin(dim=1)
+            support_z = torch.minimum(surface_z.nan_to_num(0.0), wheel_surface_z)
+            clearance = height - support_z
             out_of_bounds = self._terrain_out_of_bounds(pos, surface_z)
 
         clearance_for_reward = self.scut_reward.measure_clearance(clearance) if self.ground is not None else clearance
@@ -898,8 +940,17 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         if self.forward_drop:
             self._update_drop_landing(pos, contact)
         not_recovering = None if not self.recovery_fraction else (self.recovery_steps < 0)
+        if allow_slide is not None and allow_slide.any():
+            not_recovering = (~allow_slide) if not_recovering is None else (not_recovering & ~allow_slide)
         pitch_fallen = self._pitch_fallen(gravity, active=not_recovering)
-        fallen = body_contact | (clearance < 0.045) | (gravity[:, 2] > -0.65) | pitch_fallen
+        low_clearance = clearance < 0.045
+        bad_grav = gravity[:, 2] > -0.65
+        if allow_slide is not None and allow_slide.any():
+            low_clearance = low_clearance & ~allow_slide
+            # Only terminate during slide-and-wrap if completely flipped upside-down or extreme sideways roll (>65 deg)
+            severe_flip = (gravity[:, 2] > 0.25) | (gravity[:, 1].abs() > 0.906)
+            bad_grav = torch.where(allow_slide, severe_flip, bad_grav)
+        fallen = body_contact | low_clearance | bad_grav | pitch_fallen
         if self.recovery_fraction:
             fallen = check_recovery(self, fallen, out_of_bounds, gravity, contact, height_target)
         if self.directional_curriculum is not None and self.auto_commands:

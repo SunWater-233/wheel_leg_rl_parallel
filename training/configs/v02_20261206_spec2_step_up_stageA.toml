@@ -1,0 +1,57 @@
+extends = "v02_20261206_spec2_step_up.toml"
+
+# Specialist 2 v2 (after fixing step-edge clearance false-fall & airborne exclusion):
+# Fudan/SCUT stepping-stone vertical steps [0.08, 0.14, 0.20] m with 4096 envs.
+[task.termination]
+instant_pitch_deg = 45.0
+sustained_pitch_deg = 32.0
+sustained_pitch_seconds = 0.50
+plate_fall_force_n = 0.0
+
+[task.locomotion]
+step_up_heights = [0.06, 0.09, 0.12]
+step_up_variant_weights = [0.30, 0.35, 0.35]
+
+[task.locomotion.stairs_task]
+step_up_climb_speeds = [0.45, 0.70, 1.00, 1.35]
+step_up_low_speeds = [0.10, 0.20]
+step_up_low_speed_prob = 0.15
+step_up_height_range = [0.26, 0.32]
+plate_contact_impulse_weight = 1.5
+step_up_progress_weight = 4.0
+step_up_safe_exit_weight = 2.8
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 3.5
+forward_error_scale = 1.8
+forward_upright_pitch_scale = 0.65
+pitch_penalty_weight = 0.5
+ground_pitch_error_weight = 0.06
+ground_pitch_rate_weight = 0.03
+
+[task.scut_rough_reward.motion]
+action_delta_weight = 0.003
+leg_action_curvature_weight = 0.01
+leg_action_overflow_weight = 0.01
+leg_diff_curvature_weight = 2.0
+leg_velocity_weight = 0.0005
+wheel_action_curvature_weight = 0.004
+wheel_acceleration_weight = 2e-8
+
+[task.scut_rough_reward.regularization]
+body_angular_velocity_weight = 0.05
+nonwheel_contact_weight = 0.3
+airborne_nonwheel_contact_extra_weight = 2.0
+fall_weight = 100.0
+
+[ppo]
+save_interval = 25
+max_action_std = 0.22
+init_checkpoint_min_std = 0.14
+
+[ppo.algorithm]
+learning_rate = 2.0e-4
+schedule = "fixed"
+num_mini_batches = 16
+clip_param = 0.2
+entropy_coef = 0.004

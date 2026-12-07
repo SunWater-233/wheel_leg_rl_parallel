@@ -1,8 +1,0 @@
-extends = "v02_rma_teacher.toml"
-
-[task.locomotion]
-rma_mode = "student"
-
-[ppo.algorithm]
-learning_rate = 0.0003
-schedule = "fixed"

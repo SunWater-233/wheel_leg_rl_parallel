@@ -646,7 +646,7 @@ def compare(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('checkpoints', type=Path, nargs='+')
-    parser.add_argument('--config', type=Path, required=True)
+    parser.add_argument('--config', type=Path, default=TRAINING_DIR / "eval/profiles/landing_brake.toml")
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--trace', type=Path)
     parser.add_argument('--mask-actor-speed', action='store_true',

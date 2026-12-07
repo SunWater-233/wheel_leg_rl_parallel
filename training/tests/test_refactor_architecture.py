@@ -13,6 +13,19 @@ from robots.v02 import spec as v02_spec
 
 
 class RefactorArchitectureTest(unittest.TestCase):
+    def test_canonical_training_stages_resolve_rma_modes(self):
+        stages = {
+            "stage_01_teacher_flat.toml": "teacher",
+            "stage_02_teacher_terrain.toml": "teacher",
+            "stage_03_rma_student.toml": "student",
+            "stage_04_support_polish.toml": "finetune",
+        }
+        for filename, mode in stages.items():
+            with self.subTest(stage=filename):
+                locomotion = load_config(TRAINING_DIR / "configs" / filename)["task"]["locomotion"]
+                self.assertTrue(locomotion["enabled"])
+                self.assertEqual(locomotion["rma_mode"], mode)
+
     def test_toml_extends_inheritance_merges_and_validates(self):
         with TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

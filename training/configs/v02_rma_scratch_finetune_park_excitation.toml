@@ -1,7 +1,0 @@
-extends = "v02_rma_scratch_finetune_park_pitch.toml"
-
-[task.locomotion.events]
-park_pitch_torque_nm = 1.2
-
-[task.scut_rough_reward.flat_start_stop]
-park_pitch_band_weight = 0.35

@@ -1,0 +1,12 @@
+# Stage 03. Distill the RMA context from observation history.
+extends = "stage_02_teacher_terrain.toml"
+
+[task.locomotion]
+rma_mode = "student"
+
+[ppo]
+init_checkpoint_min_std = 0.0
+
+[ppo.algorithm]
+learning_rate = 0.0003
+schedule = "fixed"

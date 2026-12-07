@@ -25,7 +25,7 @@ SSH_KEY="${COLAB_SSH_KEY:-$HOME/.ssh/id_ed25519}"
 
 SESSION="wheel-leg-s2r"
 GPUS="L4 A100 T4"
-CONFIG="configs/v02_sim2real_stage2_robust.toml"
+CONFIG="configs/stage_01_teacher_flat.toml"
 NUM_ENVS="2048"
 ITERATIONS="1200"
 RUN_NAME="v02_sim2real_stage2_robust"

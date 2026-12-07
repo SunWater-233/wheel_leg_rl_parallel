@@ -15,7 +15,7 @@
 | **最终 Deploy Bundle** | `deploy/host/bundles/v02_20261206_stairs_speed_mixed_v2_m99/` | `policy.npz` + `policy_meta.json`，`torch_parity_max_abs_err = 1.43e-6` (`< 1e-4`) |
 | **对比基线 Checkpoint** | `training/outputs/rma_support_recovery_20261204_diff_polish/model_49.pt` | 当前实车已部署基线 |
 | **低噪声备选 Checkpoint** | `training/outputs/plan_20261206/mixed_v2_polish/model_20.pt` / `model_29.pt` | 驻车静默略更优（`|net_x|=0.0155~0.0218 m`），高速与复杂地形略低于 `mixed_v2/model_99.pt` |
-| **训练配置文件** | `training/configs/v02_20261206_{spec1_step_down,spec2_step_up_stageA,spec2_step_up,spec3_flat_speed,mixed,mixed_polish}.toml` | 专训与统一混合/精调完整配置 |
+| **训练配置文件** | Git 提交 `dccc96f66717444dd047f7227334f04c2ae4d54c` 的 `training/configs/v02_20261206_{spec1_step_down,spec2_step_up_stageA,spec2_step_up,spec3_flat_speed,mixed,mixed_polish}.toml` | 专训与统一混合/精调完整配置。 [复跑入口](training/configs/README.md#复跑已退役的实验) |
 | **新能力验收 CSV（4 份）** | `training/outputs/plan_20261206/final_eval/acceptance_{flat_speed_direct,flat_speed_slew,step_down,step_up}.csv` | 与 `model_49.pt` 严格同工况成对评测 |
 | **原有核心回归 CSV（6 份）** | `training/outputs/plan_20261206/final_eval/legacy_{parking,leg_impact_angular_lpf8,leg_impact_stress_lpf8,flat_height,yaw,complex_terrain}.csv` | 驻车回差、11 Hz 横滚冲击、平地高度、偏航、SCUT 8 类复杂地形 |
 | **几何对比基线 CSV** | `training/outputs/plan_20261206/baselines/step_down_{hull,split,split_pf10}_baseline.csv` | 旧单凸包 vs 拆分前后板 CAD 碰撞体对比 |

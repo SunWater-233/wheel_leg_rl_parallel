@@ -1,4 +1,0 @@
-extends = "v02_rma_scratch_finetune_support_roll_history.toml"
-
-[ppo.algorithm]
-num_mini_batches = 20

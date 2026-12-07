@@ -3,16 +3,17 @@ from types import SimpleNamespace
 
 import torch
 
-from configs.experiment import TRAINING_DIR, _merge_config, load_config
+from configs.experiment import _merge_config
 from envs.flat import FlatEnv
 from robots.domain_randomization import randomize_dynamics
 from robots.wheel_leg_locomotion import WheelLegLocomotionEnv
+from tests.config_cases import config_case
 
 
 class Sim2RealDelayAndConfigTest(unittest.TestCase):
     def test_sim2real_configs_load_and_validate(self):
-        s1 = load_config(TRAINING_DIR / "configs/v02_sim2real_stage1_flat.toml")
-        s2 = load_config(TRAINING_DIR / "configs/v02_sim2real_stage2_robust.toml")
+        s1 = config_case("delay_flat")
+        s2 = config_case("delay_terrain")
 
         for cfg in (s1, s2):
             loco = cfg["task"]["locomotion"]
@@ -223,7 +224,7 @@ class Sim2RealDelayAndConfigTest(unittest.TestCase):
             def set_dofs_armature(self, v, dofs):
                 self.wheel_arm = v
 
-        cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage2_robust.toml")["task"]
+        cfg = config_case("delay_terrain")["task"]
         robot = DummyRobot()
         env = SimpleNamespace(
             robot=robot,

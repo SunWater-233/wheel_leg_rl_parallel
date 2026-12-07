@@ -1,5 +1,7 @@
 # 自研轮腿 V0.2 · RMA（Rapid Motor Adaptation）训练与仿真评测报告
 
+> 历史记录。本文中的训练配置命令对应 Git 提交 `dccc96f`。当前入口见 [训练配置索引](../../../training/configs/README.md)。
+
 - **日期**：2026-12-01
 - **分支 / 基线提交**：`feature/rma`（v1 基线 `a128e48`；v2 含本地未提交改动 `training/rl/rma_policy.py`、`training/configs/v02_rma_teacher.toml`、`training/tests/test_rma_policy.py`）
 - **热启动基线权重**：`training/outputs/manager/runs/6d729eb658ec/artifacts/model_120.pt`（Stage 4 `v02_sim2real_stage4_park_leso`，无 RMA）

@@ -4,14 +4,15 @@ import torch
 from rsl_rl.modules import ActorCritic
 from tensordict import TensorDict
 
-from configs.experiment import TRAINING_DIR, load_config, runner_config
+from configs.experiment import load_config, runner_config
 from main import add_actor_speed_input
+from tests.config_cases import config_case
 
 
 class ActorSpeedTest(unittest.TestCase):
     def test_matched_configs_only_change_actor_observation(self):
-        control = load_config(TRAINING_DIR / 'configs/archive/v02_landing_brake_control.toml')
-        treatment = load_config(TRAINING_DIR / 'configs/archive/v02_landing_brake_true_speed.toml')
+        control = config_case("braking_control")
+        treatment = config_case("braking_true_speed")
         self.assertFalse(control['task']['locomotion'].pop('actor_true_forward_speed'))
         self.assertTrue(treatment['task']['locomotion'].pop('actor_true_forward_speed'))
         self.assertEqual(control, treatment)

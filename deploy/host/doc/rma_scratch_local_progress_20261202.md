@@ -1,5 +1,7 @@
 # RMA 从头训练（本机 RTX 4060 Laptop）进度与交接文档
 
+> 历史记录。本文中的训练配置命令对应 Git 提交 `dccc96f`。当前入口见 [训练配置索引](../../../training/configs/README.md)。
+
 > 最后更新时间：2026-12-02 18:39（UTC+8）
 > 仓库：`E:\ProjectGarage\RoboMater\RL\wheel_leg_rl_parallel`（分支 `feature/rma`）
 > 运行根目录：`E:\ProjectGarage\RoboMater\RL\wheel_leg_rl_parallel\training\outputs\rma_scratch_local_20261202`

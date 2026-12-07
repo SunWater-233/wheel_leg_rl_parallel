@@ -5,15 +5,15 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from configs.experiment import TRAINING_DIR, load_config
 from envs.terrain import ScutGroundLanes
 from robots.wheel_leg_locomotion import WheelLegLocomotionEnv
+from tests.config_cases import config_case
 
 
 class TerrainPreviewTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        config = load_config(TRAINING_DIR / 'configs/archive/v02_complex_terrain_bars_finetune.toml')
+        config = config_case("terrain_preview")
         cls.lanes = ScutGroundLanes(config['task']['locomotion'])
 
     @patch('tasks.terrains.lanes.gs.morphs.Terrain', side_effect=lambda **kwargs: kwargs)

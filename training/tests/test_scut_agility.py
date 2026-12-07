@@ -7,12 +7,13 @@ from configs.experiment import TRAINING_DIR, _merge_config, load_config, normali
 from robots.scut_rough_reward import BrakingPitchCost, ScutRoughReward
 from robots.special_mode_commands import SpecialModeUniformVelocityCommand
 from robots.wheel_leg_locomotion import WheelLegLocomotionEnv
+from tests.config_cases import config_case
 
 
 class ScutAgilityFeaturesTest(unittest.TestCase):
     def test_stage1_and_stage2_configs_load_and_validate(self):
-        s1 = load_config(TRAINING_DIR / "configs/v02_scut_stage1_flat_speed.toml")
-        s2 = load_config(TRAINING_DIR / "configs/v02_scut_stage2_terrain.toml")
+        s1 = load_config(TRAINING_DIR / "eval/profiles/flat_motion.toml")
+        s2 = config_case("scut_terrain")
         self.assertTrue(s1["task"]["locomotion"]["direct_velocity_commands"])
         self.assertTrue(s1["task"]["locomotion"]["special_mode_commands"]["enabled"])
         self.assertTrue(s1["task"]["domain_randomization"]["enabled"])
@@ -332,7 +333,7 @@ class ScutAgilityFeaturesTest(unittest.TestCase):
         self.assertEqual(cost_fn.distance_error[0].item(), 0.0)
 
     def test_stage2_scut_aligned_terrain_commands_curriculum_and_heights(self):
-        s2 = load_config(TRAINING_DIR / "configs/v02_scut_stage2_terrain.toml")
+        s2 = config_case("scut_terrain")
         loco = s2["task"]["locomotion"]
         self.assertTrue(loco["terrain_commands"]["enabled"])
         self.assertTrue(loco["terrain_curriculum"]["enabled"])

@@ -46,7 +46,7 @@
 - [横滚历史微调](training/rl/support_tuning.py) 约束 Actor 第一层的 5 个 `gyro_x` 历史列，投影保持恒定速率响应。`RmaPPO` 的正常样本动作保留和扰动梯度由配置启用。采用回放权重时将原始 Actor 锚点写入检查点 `infos.support_reference_actor`。
 - [实机回放拟合入口](training/tools/rma_support_replay.py) 可直接复用 [回放输入](training/outputs/rma_support_recovery_20261204_work_replay/input/field_support_features.npz) 和 [拟合日志](training/outputs/rma_support_recovery_20261204_work_replay/replay.out.log)。输入含 Actor 特征、不同保持时延下的带内功率权重、正常样本和固定留出划分。
 - [配对腿高评测](training/eval/leg_impact.py) 支持 `--support-suite screen|holdout|stress|angular`。评测采集 500 Hz 腿高、横滚、关节力矩与速度，并用同检查点、同工况的无载轨迹扣除自然转向和腿长差。
-- [混合扰动续训配置](training/configs/v02_rma_scratch_finetune_support_replay_damping.toml) 对应最新的 PPO 作业。各轮配置和权重都与对应 `run_config.json` 一起保留。
+- Git 提交 `dccc96f` 中的 `training/configs/v02_rma_scratch_finetune_support_replay_damping.toml` 对应最新的 PPO 作业。各轮配置和权重都与对应 `run_config.json` 一起保留。
 
 远端作业位于 `D:\RL_Stuff\wheel_leg_rl_parallel\training\outputs\manager-worker\executions\<作业名>`。使用 [训练台](training_manager/README.md) 的 `Node` 与快照流程。可在 SSH 路径下读 `status.json`、阶段输出、`artifacts\run_config.json` 和各阶段 CSV。训练从已验证的权重做新实验时用 `--init-checkpoint`，原作业断点续跑时用 `--resume`。
 

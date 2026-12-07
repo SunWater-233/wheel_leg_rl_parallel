@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from tensordict import TensorDict
 import torch
 
-from configs.experiment import TRAINING_DIR, _merge_config, load_config, runner_config
+from configs.experiment import _merge_config, runner_config
 from rl.symmetry import (
     mirror_actions,
     mirror_critic_obs,
@@ -13,11 +13,12 @@ from rl.symmetry import (
 )
 from robots.wheel_leg_locomotion import WheelLegLocomotionEnv
 from tasks.rewards.scut_rough import ScutRoughReward
+from tests.config_cases import config_case
 
 
 class Sim2RealStage3Test(unittest.TestCase):
     def test_stage3_config_loads_and_preserves_upright_settings(self):
-        cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage3_sym_robust.toml")
+        cfg = config_case("symmetric_terrain")
         loco = cfg["task"]["locomotion"]
         dr = cfg["task"]["domain_randomization"]
         tracking = cfg["task"]["scut_rough_reward"]["tracking"]
@@ -45,7 +46,7 @@ class Sim2RealStage3Test(unittest.TestCase):
         self.assertTrue(rcfg["algorithm"]["symmetry_cfg"]["use_mirror_loss"])
 
         # Existing Stage 2 config keeps symmetry disabled and omits symmetry_cfg
-        s2 = load_config(TRAINING_DIR / "configs/v02_sim2real_stage2_robust.toml")
+        s2 = config_case("delay_terrain")
         rcfg2 = runner_config(s2["ppo"], actor_history_steps=s2["task"]["locomotion"]["actor_history_steps"])
         self.assertNotIn("symmetry_cfg", rcfg2["algorithm"])
         self.assertNotIn("symmetry", rcfg2["algorithm"])

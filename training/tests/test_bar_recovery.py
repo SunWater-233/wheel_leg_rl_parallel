@@ -1,21 +1,19 @@
 """Check bar-course geometry and the directed post-crossing hold."""
 
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
 import numpy as np
 import torch
 
-from configs.schema import TRAINING_DIR, load_config
 from tasks.terrains.bar_recovery import BarRecovery
 from tasks.terrains.lanes import ScutGroundLanes
+from tests.config_cases import config_case
 
 
 class BarRecoveryTests(unittest.TestCase):
     def test_isolated_heights_share_the_original_hard_ridge_and_approach(self):
-        config = TRAINING_DIR / "configs/v02_rma_scratch_teacher_terrain_2e.toml"
-        settings = load_config(config)["task"]["locomotion"]
+        settings = config_case("isolated_bars")["task"]["locomotion"]
         isolated = ScutGroundLanes(settings)
         settings["terrain_curriculum"]["isolated_bars"] = False
         standard = ScutGroundLanes(settings)
@@ -32,8 +30,7 @@ class BarRecoveryTests(unittest.TestCase):
             self.assertAlmostEqual(isolated.spawn_x[lane + level], standard.approach_x - standard.outer_bar_x)
 
     def test_staged_bar_geometry_keeps_full_course_and_other_lanes(self):
-        config = TRAINING_DIR / Path("configs/v02_rma_scratch_teacher_terrain_2d.toml")
-        settings = load_config(config)["task"]["locomotion"]
+        settings = config_case("staged_bars")["task"]["locomotion"]
         staged = ScutGroundLanes(settings)
         settings["terrain_curriculum"]["staged_bars"] = False
         standard = ScutGroundLanes(settings)

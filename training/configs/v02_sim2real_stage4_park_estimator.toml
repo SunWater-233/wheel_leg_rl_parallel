@@ -1,4 +1,0 @@
-extends = "v02_sim2real_stage4_park_damping.toml"
-
-[task.locomotion]
-learned_parking = true

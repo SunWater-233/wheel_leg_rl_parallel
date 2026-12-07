@@ -2,14 +2,14 @@ import unittest
 
 import numpy as np
 
-from configs.experiment import TRAINING_DIR, load_config
 from envs.terrain import TransitionLanes
+from tests.config_cases import config_case
 
 
 class TransitionTerrainTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.config = load_config(TRAINING_DIR / "configs/archive/v02_random_transitions.toml")
+        cls.config = config_case("transition_lanes")
         cls.settings = cls.config["task"]["locomotion"]
         cls.lanes = TransitionLanes(cls.settings)
 

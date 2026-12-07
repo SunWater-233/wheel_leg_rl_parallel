@@ -363,7 +363,7 @@ def evaluate(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoints", type=Path, nargs="+")
-    parser.add_argument("--config", type=Path, default=Path("configs/v02_scut_stage1_flat_speed.toml"))
+    parser.add_argument("--config", type=Path, default=TRAINING_DIR / "eval/profiles/flat_motion.toml")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--step-heights", type=str, default="0.10,0.15,0.20,0.22")
     parser.add_argument("--speeds", type=str, default="0.10,0.20,0.35,0.55,0.80")

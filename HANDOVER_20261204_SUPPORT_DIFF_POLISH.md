@@ -89,7 +89,7 @@
 - **新增**：
   - [leg_actuator.py](training/tasks/leg_actuator.py)：`LegTorqueActuator` 与 `torque_step_update`（GPU 环形缓存显式 500 Hz 纯力矩 PD + 一阶力矩 LPF + `fb_delay`/`vel_delay` + `powered` 低姿断电掩码）。
   - [test_leg_actuator.py](training/tests/test_leg_actuator.py)：5 项单元测试（LPF/限幅/断电、环形缓存延迟索引、schema 校验、`leg_feedback` 作用域、差动曲率校验）。
-  - 配置文件：[v02_rma_scratch_finetune_support_diff_polish.toml](training/configs/v02_rma_scratch_finetune_support_diff_polish.toml)（最终胜出配置）、[v02_rma_scratch_finetune_support_torque_lpf.toml](training/configs/v02_rma_scratch_finetune_support_torque_lpf.toml)、[v02_rma_scratch_finetune_support_torque_lpf_v2.toml](training/configs/v02_rma_scratch_finetune_support_torque_lpf_v2.toml)、[v02_rma_scratch_finetune_support_torque_lpf_full.toml](training/configs/v02_rma_scratch_finetune_support_torque_lpf_full.toml)、[v02_rma_scratch_finetune_support_ema_polish.toml](training/configs/v02_rma_scratch_finetune_support_ema_polish.toml)。
+  - 最终配置现为 [stage_04_support_polish.toml](training/configs/stage_04_support_polish.toml)。对照实验的原始配置见 Git 提交 `dccc96f` 中的 `training/configs/v02_rma_scratch_finetune_support_*.toml`。
 - **修改**：
   - [flat.toml](training/configs/flat.toml) & [validators.py](training/configs/schema/validators.py)：新增 `leg_torque_lpf_tau_s`、`leg_fb_delay_steps`、`leg_vel_delay_steps`、`support_tune_scope`、`leg_diff_curvature_weight`。
   - [base_env.py](training/tasks/base_env.py)、[locomotion_env.py](training/tasks/locomotion_env.py)、[recovery.py](training/tasks/recovery.py)、[paired_domains.py](training/eval/paired_domains.py)：接入 `leg_actuator`。
@@ -107,8 +107,8 @@
   ```
 - **远端 `hjcComputer`（RTX 5060 8 GiB）**：SSH 默认 `cmd.exe`，通过上传 `.ps1` 后 `ssh hjcComputer "powershell -NoProfile -ExecutionPolicy Bypass -File ..."` 执行，复用 `D:\RL_Stuff\wheel_leg_rl_parallel\training\outputs\manager-worker\executions\rma_support_recovery_20261204_conservative\job.json` 中的 `uv` 与 `environment`。最新完整同步的隔离源码快照位于 `executions\rma_support_recovery_20261204_diff_polish\source`。
 - **易踩坑提醒**：
-  1. `eval.flat_height` 标称对照须用 `configs/v02_scut_stage1_flat_speed.toml`（不要用开 DR 的 `v02_sim2real_stage1_flat.toml`）。
-  2. `eval.landing_brake` 须用 `configs/archive/v02_landing_brake_persistent.toml`。
+  1. `eval.flat_height` 标称对照须用 [平地速度工况](training/eval/profiles/flat_motion.toml)（不要用开 DR 的 `v02_sim2real_stage1_flat.toml`）。
+  2. `eval.landing_brake` 须用 [下阶制动工况](training/eval/profiles/landing_brake.toml)。
   3. 蒸馏或采集 rollout 数据时，环境 `step()` / `reset()` 外层必须用 `@torch.no_grad()`，**不能用 `@torch.inference_mode()`**（否则 `parking_reference` 就地修改会触发 inference tensor 报错）。
   4. **切勿按 `[0,1]` vs `[2,3]` 划分左右腿**！V0.2 实际关节序是 `("hip_L", "hip_R", "hipknee_L", "hipknee_R")`，左=`[0,2]`、右=`[1,3]`。
   5. 切勿在 500 Hz 子步内对动态 `envs_idx` 调用 `control_dofs_force`；全量向量化调用可保持 14.2k–14.8k steps/s。
@@ -125,4 +125,4 @@
    - **若实机回弹已彻底安静但觉得横滚纠偏偏软/偏慢**：用同一套两阶段流程把差动平滑从 `sym80_diff25` 调松到 `sym90_diff35`（或仅把 `diff_polish` 中 `leg_diff_curvature_weight` 从 `2.0` 调到 `1.0–1.4`、`support_recovery_weight` 提高到 `1.5`），即可把 `stress/angular_lpf8` 恢复时间从 `620–700 ms` 进一步压回 `450–500 ms`。
    - **若想把 `flat` 稳态高度从 `6/9`（`reverse 1.52 cm / cruise 1.81 cm`）彻底拉回 `8–9/9`**：可在 `diff_polish` 配置中略降 `stationary_episode_fraction`（`0.30 → 0.25`）并略增 `height_error_scale` 或以 `diff_a025.pt`（本身 `flat 9/9`）作 Stage 2 初值再训 30–40 轮。
    - **若实机高频仍残留轻微余振**：先用新实机 500 Hz 日志重新核查主峰频带与相位，确认是差动模还是对称竖向模，再对应调小 `alpha_diff` 或 `alpha_sym`。
-3. **收尾整理**：实机 A/B 确认通过后，可按需清理调试用中间配置（保留最终 `v02_rma_scratch_finetune_support_diff_polish.toml` 与生产模块），再统一提交 git。
+3. **收尾整理**：实机 A/B 确认通过后，可按需清理调试用中间配置（保留最终 `stage_04_support_polish.toml` 与生产模块），再统一提交 git。

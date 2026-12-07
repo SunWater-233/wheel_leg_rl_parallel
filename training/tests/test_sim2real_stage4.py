@@ -8,11 +8,12 @@ from configs.experiment import TRAINING_DIR, load_config
 from tasks.commands.special_mode import SpecialModeUniformVelocityCommand
 from tasks.randomization.events import update_parking_pitch_wrench
 from tasks.rewards.scut_rough import BrakingPitchCost, FlatStartStopCost, ParkingPitchBandCost
+from tests.config_cases import config_case
 
 
 class Sim2RealStage4Test(unittest.TestCase):
     def setUp(self):
-        self.cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_start_stop.toml")
+        self.cfg = config_case("short_push")
 
     def test_short_push_starts_and_ends_at_rest_without_leaking_across_reset(self):
         settings = self.cfg["task"]["locomotion"]["special_mode_commands"]
@@ -59,7 +60,7 @@ class Sim2RealStage4Test(unittest.TestCase):
         torch.testing.assert_close(cost(origin, zero, zero, zero, zero, active, inactive, active), zero)
 
     def test_parking_band_cost_resolves_pitch_resonance_and_resets_on_exit(self):
-        cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_park_leso.toml")
+        cfg = config_case("parking_band")
         park = cfg["task"]["scut_rough_reward"]["flat_start_stop"]
         dt = 0.02
         cost = ParkingPitchBandCost(torch.zeros((4, 3)), dt, park["park_pitch_band_weight"],
@@ -110,7 +111,7 @@ class Sim2RealStage4Test(unittest.TestCase):
         torch.testing.assert_close(env.ext_wrench, torch.ones_like(expected))
 
     def test_stepdown_brake_config_and_recontact_trigger(self):
-        cfg = load_config(TRAINING_DIR / "configs/v02_sim2real_stage4_stepdown_brake.toml")
+        cfg = config_case("stepdown_brake")
         braking = cfg["task"]["scut_rough_reward"]["braking"]
         self.assertTrue(braking["enabled"])
         self.assertTrue(braking["preserve_across_airborne"])
@@ -153,7 +154,7 @@ class Sim2RealStage4Test(unittest.TestCase):
         self.assertTrue((surge_cost > 0.0).all().item())
 
     def test_park_calm_bonus_config_and_band_state(self):
-        cfg = load_config(TRAINING_DIR / "configs/v02_rma_scratch_finetune_park_calm_bonus.toml")
+        cfg = load_config(TRAINING_DIR / "configs/stage_04_support_polish.toml")
         park = cfg["task"]["scut_rough_reward"]["flat_start_stop"]
         self.assertGreater(park["park_calm_bonus_weight"], 0.0)
         self.assertGreater(park["park_calm_pitch_scale"], 0.0)

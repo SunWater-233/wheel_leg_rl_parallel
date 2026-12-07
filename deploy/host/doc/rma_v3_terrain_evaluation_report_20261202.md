@@ -1,5 +1,7 @@
 # 自研轮腿 V0.2 · RMA v3 地形定向微调与配对消融评测报告
 
+> 历史记录。本文中的训练配置命令对应 Git 提交 `dccc96f`。当前入口见 [训练配置索引](../../../training/configs/README.md)。
+
 - **日期**：2026-12-02
 - **前置背景**：基于 [rma_evaluation_report_20261201.md](rma_evaluation_report_20261201.md) 及后续评审/固定潜变量消融结论（确认 `v2 Student` 的在线历史适配将 48 域抗推漂移降低 31%–40%，但暴露了“粗糙坡倒车横偏增大”和“低腿高 0.18 m 倒车横坎跌倒”两项地形风险）
 - **热启动起点**：`training/outputs/rma_v2_hjc_20261201/student/model_119.pt`（RMA v2 Student，源自 `6d729eb658ec/artifacts/model_120.pt`）

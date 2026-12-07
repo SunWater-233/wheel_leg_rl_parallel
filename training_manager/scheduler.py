@@ -180,7 +180,8 @@ class Scheduler:
         return path
 
     def catalog(self):
-        configs = sorted(path.relative_to(TRAINING).as_posix() for path in (TRAINING / "configs").glob("*.toml"))
+        configs = sorted(path.relative_to(TRAINING).as_posix()
+                         for path in (TRAINING / "configs").glob("stage_*.toml"))
         ordinary = [path for path in (TRAINING / "outputs").glob("*/model_*.pt") if CHECKPOINT.fullmatch(path.name)]
         ordinary.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         models = [{"value": path.relative_to(TRAINING).as_posix(), "label": f"{path.parent.name}/{path.name}"}

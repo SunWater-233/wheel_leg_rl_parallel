@@ -30,7 +30,7 @@
 - **训练。** 沿用现有落地制动和执行器延迟模型。在过边阶段对板件碰撞冲量、俯仰角速度给代价，主轮恢复承重后对同向滑移、峰值 pitch、回弹和停车距离给代价。按左轮、右轮各自的承重状态覆盖斜着落地。用相同种子对照几何校准、接触奖励和制动奖励的效果。
 - **验收。** 在相同高度、入阶速度和收杆位置下，正倒车各自通过率 `≥95%`，停车距离 P90 较同场景 `model_49` 缩短 `≥30%`。标称档无硬碰板、无跌倒。额外报告最小板沿净空、最大板件冲量、峰值 pitch、停稳时间。停车距离从收杆到停稳定义，用仿真车身位置或实车外测位移。停稳沿用旧评测口径，车身速度 `≤0.08 m/s`、双轮承重、姿态回到 `±8°` 并持续 `0.24 s`。
 
-入口：[下阶评测](training/eval/landing_brake.py) · [原落地评测配置](training/configs/archive/v02_landing_brake_persistent.toml) · [落地制动奖励](training/tasks/rewards/scut_rough.py)
+入口：[下阶评测](training/eval/landing_brake.py) · [原落地评测配置](training/eval/profiles/landing_brake.toml) · [落地制动奖励](training/tasks/rewards/scut_rough.py)
 
 ## 4. 正向自主上台阶与低速失败处理
 
@@ -56,7 +56,7 @@
 2. 用对照数据区分指令缩减、加速响应慢、稳态跟踪偏差、力矩饱和或打滑。在平地训练中增加高速起步、稳态和收杆样本，按车身纵向速度计跟踪误差。保留现有轮速和力矩上限，使用当前执行器延迟、轮端响应与摩擦随机化；若先出现实际饱和，记录发生工况再调整训练目标。
 3. **验收。** 各指令档的 RL 稳态车速 `≥95%` 的 LQR 实测稳态车速。两者从同一指令起点计时，分别测到各自稳态速度 90% 所需的时间，RL 不超过 LQR 的 `1.10 倍`。在匹配实际初速的收杆测试中，RL 停车距离不劣于 LQR。
 
-入口：[现有平地速度课程](training/configs/v02_scut_stage1_flat_speed.toml) · [Host 指令调理](deploy/host/policy_runtime.py) · [LQR 普通模式速度链路](../2027_normal_wheel_legged_infantry/chassis/Algorithm/Src/wheel_leg_mode.c)
+入口：[平地速度评测工况](training/eval/profiles/flat_motion.toml) · [Host 指令调理](deploy/host/policy_runtime.py) · [LQR 普通模式速度链路](../2027_normal_wheel_legged_infantry/chassis/Algorithm/Src/wheel_leg_mode.c)
 
 ## 6. 执行顺序和交付
 

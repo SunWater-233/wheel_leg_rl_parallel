@@ -2,15 +2,14 @@ import unittest
 
 import torch
 
-from configs.experiment import TRAINING_DIR, load_config
 from robots.scut_rough_reward import BrakingPitchCost
+from tests.config_cases import config_case
 
 
 class LandingBrakeTest(unittest.TestCase):
     def setUp(self):
         self.dt = 0.02
-        self.settings = load_config(TRAINING_DIR / 'configs/archive/v02_landing_brake_control.toml')[
-            'task']['scut_rough_reward']['braking']
+        self.settings = config_case("braking_control")["task"]["scut_rough_reward"]["braking"]
         self.cost = BrakingPitchCost(torch.zeros((1, 3)), self.settings, self.dt)
 
     def tick(self, forward, *, goal=0.0, measured=0.6, grounded=True, suspend=False):

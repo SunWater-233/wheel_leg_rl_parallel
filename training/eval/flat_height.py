@@ -157,7 +157,7 @@ def compare(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path, default=TRAINING_DIR / "eval/profiles/flat_height.toml")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--wheel-torque", type=float)
     parser.add_argument("--wheel-delay-steps", type=int, choices=range(10))

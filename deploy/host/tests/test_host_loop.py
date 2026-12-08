@@ -57,6 +57,7 @@ from deploy_logger import DeployLogger  # noqa: E402
 from export_policy import HOME_JOINTS, LEG_SIGNS, export_bundle  # noqa: E402
 from policy_runtime import (  # noqa: E402
     CalibrationConfig,
+    DualPolicyController,
     PolicyBundle,
     WheelLegPolicyController,
     quat_to_euler_deg_and_yaw,
@@ -420,11 +421,115 @@ def test_closed_loop_and_analysis(bundle: PolicyBundle, tmp_dir: Path) -> None:
     print(f"[PASS] shadow --dry-run safety (tx={len(dry_transport.tx_commands)} all-zero frames, actions logged)")
 
 
+def test_dual_policy_sc_toggle_and_load_gate(bundle: PolicyBundle) -> None:
+    """Verify §9.1 SC height_set toggle rules, §9.2 dual-wheel load gate, and 0-error NORMAL parity."""
+    cal = CalibrationConfig.from_json(HOST_DIR / "configs" / "joint_calibration.json")
+    assert abs(cal.leg_torque_limit - 20.0) < 1e-6, f"Expected 20 Nm Host leg limit, got {cal.leg_torque_limit}"
+
+    standalone = WheelLegPolicyController(bundle, cal)
+    dual = DualPolicyController(bundle, bundle, cal)
+
+    nom_20 = bundle.nominal_legs(0.20)
+    zeros = np.asarray(cal.leg_zero_offset_rad, dtype=np.float64)
+    q_fw_20 = [
+        float(wrap_to_pi(zeros[0] + nom_20[0])),
+        float(wrap_to_pi(zeros[2] + nom_20[2])),
+        float(wrap_to_pi(zeros[1] + nom_20[1])),
+        float(wrap_to_pi(zeros[3] + nom_20[3])),
+        0.0,
+        0.0,
+    ]
+
+    def mk_obs(
+        seq: int,
+        *,
+        h_set: float = 0.20,
+        rl_flags: int = RL_FLAG_COMPUTED_TORQUE,
+        fault: int = 0,
+        tau_legs: tuple[float, float, float, float] = (-5.5, 5.5, -5.5, 5.5),
+        leg_h: tuple[float, float] = (0.20, 0.20),
+        pitch_deg: float = 0.0,
+        wheel_dq: tuple[float, float] = (0.0, 0.0),
+    ) -> Observation:
+        p = math.radians(pitch_deg)
+        motors = tuple(
+            MotorState(wheel_dq[i - 4] if i >= 4 else 0.0, q_fw_20[i], tau_legs[i] if i < 4 else 0.0)
+            for i in range(6)
+        )
+        return Observation(
+            seq=seq,
+            timestamp_ms=seq * 20,
+            gyro=(0.0, 0.0, 0.0),
+            quaternion=(math.cos(0.5 * p), 0.0, math.sin(0.5 * p), 0.0),
+            motors=motors,
+            vx_set=0.0,
+            vy_set=0.0,
+            wz_set=0.0,
+            height_set=h_set,
+            leg_height=leg_h,
+            rl_flags=rl_flags,
+            chassis_mode=3 if rl_flags else 2,
+            fault_flags=fault,
+            received_monotonic_ns=time.monotonic_ns(),
+        )
+
+    # Seq 1: Normal mode (height_set=0.20) must be bit-identical (0.0 diff) to standalone controller
+    for k in range(1, 15):
+        obs = mk_obs(k, h_set=0.20)
+        r_ref = standalone.step(obs, dt=0.02)
+        r_dual = dual.step(obs, dt=0.02)
+        assert dual.mode == "NORMAL"
+        assert np.array_equal(r_ref.actions, r_dual.actions)
+        assert r_ref.q_ref_fw == r_dual.q_ref_fw
+        assert r_ref.v_ref_fw == r_dual.v_ref_fw
+
+    # Seq 2: SC toggle ON (height_set=0.32) enters STEP_UP and holds while 0.32
+    dual.step(mk_obs(15, h_set=0.32), dt=0.02)
+    assert dual.mode == "NORMAL"
+    dual.step(mk_obs(15, h_set=0.32), dt=0.02)
+    assert dual.mode == "NORMAL"
+    dual.step(mk_obs(16, h_set=0.32), dt=0.02)
+    assert dual.mode == "STEP_UP"
+
+    # Seq 3 + 4: SC toggle OFF (0.20) -> EXIT_TRANSITION; single-wheel airborne trap (|h_L-h_R|<1cm, Fn_R~0) MUST NOT exit!
+    for k in range(17, 35):
+        # Right leg unloaded (large negative F0 canceling spring thrust -> Fn_R < 25 N)
+        obs_air = mk_obs(k, h_set=0.20, tau_legs=(-5.5, 5.5, 16.0, -16.0), leg_h=(0.20, 0.205))
+        dual.step(obs_air, dt=0.02)
+        assert dual.mode == "EXIT_TRANSITION", f"False handover on single-wheel airborne at tick {k}! Fn={dual.last_support_forces_n}"
+
+    # Now restore dual-wheel load -> must stay in EXIT_TRANSITION for <0.20 s, then hand back cleanly to NORMAL!
+    handed_back = False
+    for k in range(35, 60):
+        obs_ok = mk_obs(k, h_set=0.20, tau_legs=(-5.5, 5.5, -5.5, 5.5), leg_h=(0.20, 0.20))
+        res = dual.step(obs_ok, dt=0.02)
+        if dual.mode == "NORMAL":
+            handed_back = True
+            assert all(math.isfinite(v) for v in res.q_ref_fw)
+            break
+    assert handed_back, f"Expected clean handover to NORMAL after dual-wheel load, mode={dual.mode}, Fn={dual.last_support_forces_n}"
+
+    # Seq 5: Pre-existing height_set=0.32 across GETUP/FAULT -> waits for 2 distinct fresh obs.seq under RL=1, fault=0!
+    dual.step(mk_obs(60, h_set=0.32, rl_flags=RL_FLAG_ZERO_TORQUE), dt=0.02)
+    assert dual.mode == "NORMAL"
+    dual.step(mk_obs(61, h_set=0.32, rl_flags=RL_FLAG_COMPUTED_TORQUE), dt=0.02)
+    assert dual.mode == "NORMAL", "Must wait for >=2 distinct fresh RL frames before entering STEP_UP"
+    dual.step(mk_obs(61, h_set=0.32, rl_flags=RL_FLAG_COMPUTED_TORQUE), dt=0.02)  # duplicate seq
+    assert dual.mode == "NORMAL", "Duplicate obs.seq must not count as 2nd fresh frame"
+    dual.step(mk_obs(62, h_set=0.32, rl_flags=RL_FLAG_COMPUTED_TORQUE), dt=0.02)
+    assert dual.mode == "STEP_UP"
+    # Fault clears STEP_UP immediately
+    dual.step(mk_obs(63, h_set=0.32, rl_flags=RL_FLAG_COMPUTED_TORQUE, fault=RL_FAULT_ATTITUDE), dt=0.02)
+    assert dual.mode == "NORMAL"
+    print("[PASS] DualPolicyController SC toggle rules, single-wheel airborne rejection, and 0-error NORMAL parity")
+
+
 def main() -> int:
     tmp_dir = Path(tempfile.mkdtemp(prefix="rl_host_test_"))
     try:
         bundle = test_export_and_kinematics(tmp_dir)
         test_observation_and_mapping(bundle)
+        test_dual_policy_sc_toggle_and_load_gate(bundle)
         test_closed_loop_and_analysis(bundle, tmp_dir)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

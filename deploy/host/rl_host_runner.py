@@ -19,7 +19,12 @@ for p in (HOST_DIR, DEPLOY_TOOLS_DIR):
 from telemetry_capture import RL_FLAG_ZERO_TORQUE  # noqa: E402
 
 from deploy_logger import ControlLogItem, DeployLogger, decode_fault_flags, mode_name  # noqa: E402
-from policy_runtime import CalibrationConfig, PolicyBundle, WheelLegPolicyController  # noqa: E402
+from policy_runtime import (  # noqa: E402
+    CalibrationConfig,
+    DualPolicyController,
+    PolicyBundle,
+    WheelLegPolicyController,
+)
 from usb_link import ByteTransport, SerialPortTransport, UsbLink  # noqa: E402
 
 
@@ -67,6 +72,7 @@ def run_host_loop(
     calibration: CalibrationConfig,
     logger: DeployLogger,
     *,
+    step_up_bundle: PolicyBundle | None = None,
     dry_run: bool = False,
     gain_scale: float = 1.0,
     duration_s: float = 0.0,
@@ -74,12 +80,21 @@ def run_host_loop(
     print_status: bool = True,
 ) -> dict:
     """Run the 500 Hz RX + 50 Hz Policy/TX + Async Logging closed loop."""
-    controller = WheelLegPolicyController(
-        bundle,
-        calibration,
-        dry_run=dry_run,
-        gain_scale=gain_scale,
-    )
+    if step_up_bundle is not None:
+        controller = DualPolicyController(
+            bundle,
+            step_up_bundle,
+            calibration,
+            dry_run=dry_run,
+            gain_scale=gain_scale,
+        )
+    else:
+        controller = WheelLegPolicyController(
+            bundle,
+            calibration,
+            dry_run=dry_run,
+            gain_scale=gain_scale,
+        )
     link = UsbLink(
         transport,
         on_raw_bytes=logger.log_raw_bytes,
@@ -158,9 +173,10 @@ def run_host_loop(
                         st = link.stats()
                         rx_hz = st.rx_frames / max(elapsed_s, 1e-3)
                         faults = ",".join(decode_fault_flags(obs.fault_flags)) or "NONE"
+                        pol_tag = f" pol={controller.active_policy_name}" if hasattr(controller, "active_policy_name") else ""
                         print(
                             f"t={elapsed_s:6.1f}s mode={mode_name(obs.chassis_mode):<6} "
-                            f"rl={obs.rl_flags}->{tx_flag} "
+                            f"rl={obs.rl_flags}->{tx_flag}{pol_tag} "
                             f"pitch={result.pitch_deg:+5.1f}° roll={result.roll_deg:+5.1f}° "
                             f"h_mcu=({result.leg_height_mcu[0]:.3f},{result.leg_height_mcu[1]:.3f}) "
                             f"h_cad=({result.leg_height_cad[0]:.3f},{result.leg_height_cad[1]:.3f}) "
@@ -187,7 +203,13 @@ def run_host_loop(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, required=True, help="Exported policy bundle directory")
+    parser.add_argument("--bundle", type=Path, required=True, help="Exported normal-mode policy bundle directory")
+    parser.add_argument(
+        "--step-up-bundle",
+        type=Path,
+        default=None,
+        help="Optional exported Stage 05 step-up bundle (routed automatically via SC height_set >= 0.28 m)",
+    )
     parser.add_argument("--port", required=True, help="STM32H7 USB CDC port (e.g. COM8 or /dev/ttyACM0)")
     parser.add_argument("--baud", type=int, default=921600, help="Serial baud rate (default: 921600)")
     parser.add_argument(
@@ -228,6 +250,7 @@ def main() -> int:
         raise SystemExit("--gain-scale must be in [0.0, 1.0]")
 
     bundle = PolicyBundle(args.bundle, backend=args.backend)
+    step_up_bundle = PolicyBundle(args.step_up_bundle, backend=args.backend) if args.step_up_bundle else None
     cal = CalibrationConfig.from_json(args.calibration)
     cal = replace(
         cal,
@@ -250,6 +273,7 @@ def main() -> int:
         "gain_scale": args.gain_scale,
         "obs_stale_ms": args.obs_stale_ms,
         "bundle_dir": str(bundle.bundle_dir),
+        "step_up_bundle_dir": str(step_up_bundle.bundle_dir) if step_up_bundle is not None else None,
         "checkpoint_path": bundle.meta.get("checkpoint_path"),
         "checkpoint_sha256": bundle.meta.get("checkpoint_sha256"),
         "model_xml_sha256": bundle.meta.get("model_xml_sha256"),
@@ -277,6 +301,7 @@ def main() -> int:
         bundle,
         cal,
         logger,
+        step_up_bundle=step_up_bundle,
         dry_run=args.dry_run,
         gain_scale=args.gain_scale,
         duration_s=args.duration,

@@ -25,6 +25,12 @@ if str(TRAINING_DIR) not in sys.path:
     sys.path.insert(0, str(TRAINING_DIR))
 
 from parking_reference import CONTEXT_WIDTH, ParkingReference  # noqa: E402
+from step_up_decoder import (  # noqa: E402
+    StepUpDecoderSpec,
+    decode_step_up_leg_targets_np,
+    estimate_leg_support_force_np,
+    invert_step_up_leg_actions_np,
+)
 
 from telemetry_capture import (  # noqa: E402
     Observation,
@@ -223,12 +229,14 @@ class PolicyBundle:
         self.half_track = float(self.contract["half_track"])
         self.leg_action_scale = float(self.contract["leg_action_scale"])
         self.leg_offset_limit = float(self.contract["leg_offset_limit"])
+        self.step_up_decoder = StepUpDecoderSpec.from_dict(self.contract.get("step_up_decoder"))
         self.wheel_action_scale = float(self.contract["wheel_action_scale"])
         self.wheel_target_limit = float(self.contract["wheel_target_limit"])
         self.forward_bounds = (
             float(self.contract["forward_command"][0]),
             float(self.contract["forward_command"][1]),
         )
+        self.forward_speed_reference = max(MAX_FORWARD_SPEED, *map(abs, self.forward_bounds))
         self.yaw_bounds = (
             float(self.contract["yaw_command"][0]),
             float(self.contract["yaw_command"][1]),
@@ -409,7 +417,9 @@ class WheelLegPolicyController:
         self.heading_target = 0.0
         self.heading_turning = False
         self.last_cmd_wz = 0.0
+        self.prev_target_sim_u = None
         self.prev_rl_active = False
+        self.prev_target_sim_u: np.ndarray | None = None
         self.parking_reference = None
         if bundle.learned_parking:
             scale = np.asarray(calibration.parking_wheel_position_scale, dtype=np.float32)
@@ -433,6 +443,7 @@ class WheelLegPolicyController:
         self.heading_target = yaw
         self.heading_turning = False
         self.last_cmd_wz = 0.0
+        self.prev_target_sim_u = None
 
     def _condition_commands(
         self,
@@ -470,7 +481,7 @@ class WheelLegPolicyController:
             lateral_accel = abs(mean_wheel_v * float(obs.gyro[2]))
             cur_h = float(np.clip(0.5 * (leg_heights_used[0] + leg_heights_used[1]), 0.10, 0.335))
             radius = float(np.clip(1.0 - lateral_accel * cur_h / (9.81 * self.bundle.half_track), 0.05, 1.0))
-            demand = math.hypot(vx_req / MAX_FORWARD_SPEED, wz_req / YAW_REFERENCE)
+            demand = math.hypot(vx_req / self.bundle.forward_speed_reference, wz_req / YAW_REFERENCE)
             outer_wheel = abs(vx_req) + self.bundle.half_track * abs(wz_req)
             scale = min(
                 1.0,
@@ -633,10 +644,36 @@ class WheelLegPolicyController:
             self.last_actions[:] = actions
 
         # Decode actions -> firmware-order PD command arrays
-        offsets_u = np.clip(actions[:4].astype(np.float64) * self.bundle.leg_action_scale,
-                            -self.bundle.leg_offset_limit, self.bundle.leg_offset_limit)
         bias_u = self.bundle.leg_bias_unified if self.cal.apply_leg_bias else np.zeros(4, dtype=np.float64)
-        q_target_sim_u = nominal_u + offsets_u + bias_u
+        if self.bundle.step_up_decoder.enabled:
+            spec = StepUpDecoderSpec(
+                enabled=True,
+                leg_action_scale=self.bundle.step_up_decoder.leg_action_scale,
+                hip_offset_bounds=self.bundle.step_up_decoder.hip_offset_bounds,
+                hipknee_offset_bounds=self.bundle.step_up_decoder.hipknee_offset_bounds,
+                l0_bounds=self.bundle.step_up_decoder.l0_bounds,
+                max_target_theta_deg=self.bundle.step_up_decoder.max_target_theta_deg,
+                max_target_rate_rad_s=self.bundle.step_up_decoder.max_target_rate_rad_s,
+                leg_zero_offset_pol=self.cal.leg_zero_offset_rad,
+            )
+            prev_u = self.prev_target_sim_u if self.prev_target_sim_u is not None else q_sim_u
+            q_target_sim_u = decode_step_up_leg_targets_np(
+                actions[:4],
+                nominal_u,
+                bias_u,
+                math.radians(pitch_deg),
+                spec,
+                prev_target_u=prev_u,
+                dt=step_dt,
+            )
+            if mcu_wants_rl:
+                self.prev_target_sim_u = q_target_sim_u.copy()
+        else:
+            offsets_u = np.clip(actions[:4].astype(np.float64) * self.bundle.leg_action_scale,
+                                -self.bundle.leg_offset_limit, self.bundle.leg_offset_limit)
+            q_target_sim_u = nominal_u + offsets_u + bias_u
+            if mcu_wants_rl:
+                self.prev_target_sim_u = q_target_sim_u.copy()
         q_ref_policy = wrap_to_pi(zeros + signs[:4] * q_target_sim_u)
 
         v_target_sim_u = np.clip(
@@ -704,3 +741,266 @@ class WheelLegPolicyController:
             tau_pd_expected_fw=tau_pd_expected,
             infer_ms=infer_ms,
         )
+
+
+class DualPolicyController:
+    """Host-side dual-policy router: frozen normal policy + SC height_set toggle step-up policy.
+
+    Guarantees:
+      1. Zero bit-level regression to frozen normal policy while mode == 'NORMAL'.
+      2. Strict SC toggle semantics (§9.1): requires >=2 distinct fresh obs.seq with rl_flags==1 and
+         fault_flags==0 before reading height_set >= 0.28 m to enter STEP_UP.
+      3. Fault or loss of RL control clears STEP_UP / EXIT_TRANSITION immediately.
+      4. Exit back to normal policy requires continuous >=0.20 s dual-wheel VMC support force (Fn_L/R >= 25 N),
+         wheel-speed consistency, upright posture, and joints inside the normal policy's envelope (§9.2).
+    """
+
+    def __init__(
+        self,
+        normal_bundle: PolicyBundle,
+        step_up_bundle: PolicyBundle,
+        calibration: CalibrationConfig,
+        *,
+        dry_run: bool = False,
+        gain_scale: float = 1.0,
+        enter_height_m: float = 0.28,
+        exit_height_m: float = 0.24,
+        min_support_force_n: float = 45.0,
+        exit_hold_s: float = 0.20,
+        handover_blend_steps: int = 3,
+    ):
+        self.normal_ctrl = WheelLegPolicyController(
+            normal_bundle, calibration, dry_run=dry_run, gain_scale=gain_scale
+        )
+        self.step_up_ctrl = WheelLegPolicyController(
+            step_up_bundle, calibration, dry_run=dry_run, gain_scale=gain_scale
+        )
+        self.cal = calibration
+        self.enter_height_m = float(enter_height_m)
+        self.exit_height_m = float(exit_height_m)
+        self.min_support_force_n = float(min_support_force_n)
+        self.exit_hold_s = float(exit_hold_s)
+        self.handover_blend_steps = max(0, int(handover_blend_steps))
+
+        self.mode: str = "NORMAL"  # "NORMAL" | "STEP_UP" | "EXIT_TRANSITION"
+        self._last_obs_seq: int | None = None
+        self._fresh_rl_frames: int = 0
+        self._stable_exit_s: float = 0.0
+        self._blend_remaining: int = 0
+        self._blend_from_q_ref: np.ndarray | None = None
+        self._blend_from_v_ref: np.ndarray | None = None
+        self._last_result: PolicyStepResult | None = None
+        self.last_support_forces_n: tuple[float, float] = (0.0, 0.0)
+
+    @property
+    def active_policy_name(self) -> str:
+        return self.mode
+
+    def reset_for_handover(self, obs: Observation) -> None:
+        self.mode = "NORMAL"
+        self._fresh_rl_frames = 0
+        self._stable_exit_s = 0.0
+        self._blend_remaining = 0
+        self._blend_from_q_ref = None
+        self._blend_from_v_ref = None
+        self.normal_ctrl.reset_for_handover(obs)
+        self.step_up_ctrl.reset_for_handover(obs)
+
+    def _enter_step_up(self, obs: Observation) -> None:
+        self.mode = "STEP_UP"
+        self._stable_exit_s = 0.0
+        self._blend_remaining = 0
+        self.step_up_ctrl.reset_for_handover(obs)
+        self.step_up_ctrl.prev_rl_active = True
+        self.step_up_ctrl.cmd_height = self.normal_ctrl.cmd_height
+        self.step_up_ctrl.height_rate = self.normal_ctrl.height_rate
+        self.step_up_ctrl.heading_target = self.normal_ctrl.heading_target
+        self.step_up_ctrl.heading_turning = self.normal_ctrl.heading_turning
+        self.step_up_ctrl.last_cmd_wz = self.normal_ctrl.last_cmd_wz
+        if self.normal_ctrl.prev_target_sim_u is not None:
+            self.step_up_ctrl.prev_target_sim_u = self.normal_ctrl.prev_target_sim_u.copy()
+        if self._last_result is not None:
+            nom_u = self.step_up_ctrl.bundle.nominal_legs(self.step_up_ctrl.cmd_height)
+            bias_u = (
+                self.step_up_ctrl.bundle.leg_bias_unified
+                if self.cal.apply_leg_bias else np.zeros(4, dtype=np.float64)
+            )
+            if self.step_up_ctrl.bundle.step_up_decoder.enabled:
+                leg_act = invert_step_up_leg_actions_np(
+                    self._last_result.q_sim_unified, nom_u, bias_u, self.step_up_ctrl.bundle.step_up_decoder
+                )
+            else:
+                leg_act = self._last_result.actions[:4]
+            self.step_up_ctrl.last_actions[:4] = leg_act
+            self.step_up_ctrl.last_actions[4:6] = self._last_result.actions[4:6]
+
+    def _handover_to_normal(self, obs: Observation) -> None:
+        prev_res = self._last_result
+        self.mode = "NORMAL"
+        self._stable_exit_s = 0.0
+        self.normal_ctrl.reset_for_handover(obs)
+        self.normal_ctrl.prev_rl_active = True
+        self.normal_ctrl.cmd_height = float(
+            np.clip(self.step_up_ctrl.cmd_height, self.normal_ctrl.bundle.height_low, self.normal_ctrl.bundle.height_high)
+        )
+        self.normal_ctrl.height_rate = 0.0
+        self.normal_ctrl.heading_target = self.step_up_ctrl.heading_target
+        self.normal_ctrl.heading_turning = False
+        self.normal_ctrl.last_cmd_wz = self.step_up_ctrl.last_cmd_wz
+        if prev_res is not None:
+            nom_u = self.normal_ctrl.bundle.nominal_legs(self.normal_ctrl.cmd_height)
+            bias_u = (
+                self.normal_ctrl.bundle.leg_bias_unified
+                if self.cal.apply_leg_bias else np.zeros(4, dtype=np.float64)
+            )
+            lim = self.normal_ctrl.bundle.leg_offset_limit
+            sc = max(self.normal_ctrl.bundle.leg_action_scale, 1e-6)
+            off = np.clip(wrap_to_pi(prev_res.q_sim_unified - nom_u - bias_u), -lim, lim)
+            self.normal_ctrl.last_actions[:4] = (off / sc).astype(np.float32)
+            self.normal_ctrl.last_actions[4:6] = prev_res.actions[4:6]
+            if self.handover_blend_steps > 0:
+                self._blend_remaining = self.handover_blend_steps
+                self._blend_from_q_ref = np.array(prev_res.q_ref_fw[:4], dtype=np.float64)
+                self._blend_from_v_ref = np.array(prev_res.v_ref_fw[4:6], dtype=np.float64)
+
+    def _is_exit_stable(self, obs: Observation, res: PolicyStepResult) -> bool:
+        # 1. VMC per-wheel vertical support force (rejects single-wheel airborne even when |h_L - h_R| < 3 cm!)
+        q_fw_legs = np.array([obs.motors[i].position_multi for i in range(4)], dtype=np.float64)
+        tau_fw_legs = np.array([obs.motors[i].torque_current for i in range(4)], dtype=np.float64)
+        fn_l, fn_r = estimate_leg_support_force_np(q_fw_legs, tau_fw_legs, math.radians(res.pitch_deg))
+        self.last_support_forces_n = (fn_l, fn_r)
+        if fn_l < self.min_support_force_n or fn_r < self.min_support_force_n:
+            return False
+        # 2. Wheel-speed consistency (free-spinning unloaded wheel produces large L/R surface-speed divergence)
+        v_wl = res.dq_sim_unified[4] * self.normal_ctrl.bundle.wheel_radius
+        v_wr = res.dq_sim_unified[5] * self.normal_ctrl.bundle.wheel_radius
+        expected_diff = abs(float(obs.gyro[2])) * 2.0 * self.normal_ctrl.bundle.half_track
+        if abs(abs(v_wl - v_wr) - expected_diff) > 0.65:
+            return False
+        # 3. Leg height symmetry & target height settled
+        if abs(res.leg_height_used[0] - res.leg_height_used[1]) > 0.035:
+            return False
+        if res.cmd_height > self.exit_height_m + 0.015:
+            return False
+        # 4. Upright posture & angular rate bounds
+        if abs(res.pitch_deg) > 10.0 or abs(res.roll_deg) > 8.0:
+            return False
+        if abs(float(obs.gyro[0])) > 1.0 or abs(float(obs.gyro[1])) > 1.0:
+            return False
+        # 5. Joints inside normal policy's ±0.25 rad handover envelope
+        nom_norm = self.normal_ctrl.bundle.nominal_legs(res.cmd_height)
+        joint_dev = float(np.max(np.abs(wrap_to_pi(res.q_sim_unified - nom_norm))))
+        if joint_dev > 0.25:
+            return False
+        return True
+
+    def _apply_exit_blend(self, obs: Observation, res: PolicyStepResult) -> PolicyStepResult:
+        if self._blend_remaining <= 0 or self._blend_from_q_ref is None or self._blend_from_v_ref is None:
+            return res
+        alpha = float(self._blend_remaining) / float(self.handover_blend_steps + 1)
+        self._blend_remaining -= 1
+        q_cur = np.array(res.q_ref_fw[:4], dtype=np.float64)
+        q_blended = wrap_to_pi(self._blend_from_q_ref + (1.0 - alpha) * wrap_to_pi(q_cur - self._blend_from_q_ref))
+        v_cur = np.array(res.v_ref_fw[4:6], dtype=np.float64)
+        v_blended = alpha * self._blend_from_v_ref + (1.0 - alpha) * v_cur
+        q_ref_fw = tuple(float(q_blended[i]) for i in range(4)) + (0.0, 0.0)
+        v_ref_fw = (0.0, 0.0, 0.0, 0.0) + (float(v_blended[0]), float(v_blended[1]))
+        tau_exp = (
+            (0.0,) * 6
+            if res.rl_flags_tx == RL_FLAG_ZERO_TORQUE
+            else self.normal_ctrl._expected_mcu_pd_torque(
+                obs, res.torque_ff_fw, res.kp_fw, res.kd_fw, q_ref_fw, v_ref_fw
+            )
+        )
+        return PolicyStepResult(
+            rl_flags_tx=res.rl_flags_tx,
+            obs_policy=res.obs_policy,
+            obs_history=res.obs_history,
+            actions=res.actions,
+            cmd_vx=res.cmd_vx,
+            cmd_wz=res.cmd_wz,
+            cmd_height=res.cmd_height,
+            height_rate=res.height_rate,
+            roll_deg=res.roll_deg,
+            pitch_deg=res.pitch_deg,
+            yaw_rad=res.yaw_rad,
+            gravity=res.gravity,
+            leg_height_mcu=res.leg_height_mcu,
+            leg_height_cad=res.leg_height_cad,
+            leg_height_used=res.leg_height_used,
+            q_sim_unified=res.q_sim_unified,
+            q_nominal_unified=res.q_nominal_unified,
+            dq_sim_unified=res.dq_sim_unified,
+            torque_ff_fw=res.torque_ff_fw,
+            kp_fw=res.kp_fw,
+            kd_fw=res.kd_fw,
+            q_ref_fw=q_ref_fw,
+            v_ref_fw=v_ref_fw,
+            tau_pd_expected_fw=tau_exp,
+            infer_ms=res.infer_ms,
+        )
+
+    def step(self, obs: Observation, *, dt: float | None = None) -> PolicyStepResult:
+        step_dt = self.normal_ctrl.bundle.control_dt if dt is None or dt <= 0.0 else float(dt)
+        mcu_ok = (obs.rl_flags == RL_FLAG_COMPUTED_TORQUE) and (obs.fault_flags == 0)
+
+        # §9.1: Any fault or loss of RL control clears step-up state immediately.
+        if not mcu_ok:
+            if self.mode != "NORMAL":
+                self.mode = "NORMAL"
+                self._stable_exit_s = 0.0
+                self._blend_remaining = 0
+                self.step_up_ctrl.reset_for_handover(obs)
+            self._fresh_rl_frames = 0
+            self._last_obs_seq = obs.seq
+            res = self.normal_ctrl.step(obs, dt=dt)
+            self._last_result = res
+            return res
+
+        h_set = float(obs.height_set) if math.isfinite(float(obs.height_set)) else 0.0
+        # Only consecutive high requests on distinct observations count toward entry.
+        if self._last_obs_seq is None or obs.seq != self._last_obs_seq:
+            self._fresh_rl_frames = min(2, self._fresh_rl_frames + 1) if h_set >= self.enter_height_m else 0
+            self._last_obs_seq = obs.seq
+
+        if self.mode == "NORMAL":
+            if self._fresh_rl_frames >= 2 and h_set >= self.enter_height_m:
+                self._enter_step_up(obs)
+                res = self.step_up_ctrl.step(obs, dt=dt)
+                self._last_result = res
+                return res
+            res = self.normal_ctrl.step(obs, dt=dt)
+            if self._blend_remaining > 0:
+                res = self._apply_exit_blend(obs, res)
+            self._last_result = res
+            return res
+
+        if self.mode == "STEP_UP":
+            if h_set <= self.exit_height_m:
+                self.mode = "EXIT_TRANSITION"
+                self._stable_exit_s = 0.0
+            res = self.step_up_ctrl.step(obs, dt=dt)
+            self._last_result = res
+            return res
+
+        # mode == "EXIT_TRANSITION"
+        if h_set >= self.enter_height_m:
+            self.mode = "STEP_UP"
+            self._stable_exit_s = 0.0
+            res = self.step_up_ctrl.step(obs, dt=dt)
+            self._last_result = res
+            return res
+
+        res = self.step_up_ctrl.step(obs, dt=dt)
+        self._last_result = res
+        if self._is_exit_stable(obs, res):
+            self._stable_exit_s += step_dt
+            if self._stable_exit_s >= self.exit_hold_s - 1e-6:
+                self._handover_to_normal(obs)
+                res = self.normal_ctrl.step(obs, dt=dt)
+                res = self._apply_exit_blend(obs, res)
+                self._last_result = res
+                return res
+        else:
+            self._stable_exit_s = 0.0
+        return res

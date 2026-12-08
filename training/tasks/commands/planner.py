@@ -2,7 +2,7 @@
 
 import torch
 
-from configs.experiment import MAX_FORWARD_SPEED, YAW_REFERENCE
+from configs.experiment import YAW_REFERENCE
 from tasks.commands.maneuvers import compute_maneuver_goals
 from tasks.commands.terrain_cmd import (
     sample_terrain_command_goals,
@@ -212,7 +212,7 @@ def advance_commands(env, lin_vel, ang_vel, *, slew=True):
     if env.recovery_fraction:
         targets[:, :2].masked_fill_(env.recovery_steps[:, None] >= 0, 0.0)
     vx, yaw = targets[:, :2].unbind(1)
-    demand = torch.sqrt((vx / MAX_FORWARD_SPEED).square() + (yaw / YAW_REFERENCE).square())
+    demand = torch.sqrt((vx / env.forward_speed_reference).square() + (yaw / YAW_REFERENCE).square())
     # The chassis reduces combined demand as turning unloads the inside wheel.
     lateral_accel = (lin_vel[:, 0] * ang_vel[:, 2]).abs()
     current_height = env.measured_heights.mean(dim=1).clamp(0.10, 0.335)

@@ -1,0 +1,77 @@
+# Warm-start the normal branch from model_49. Flat dashes get command headroom,
+# while obstacle lanes retain their lower, terrain-specific approach speeds.
+extends = "stage_04_support_polish.toml"
+
+[task]
+forward_command = [-2.70, 2.70]
+use_cad_base_hull = false
+use_cad_split_base = true
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 5.5
+forward_error_scale = 1.7
+forward_error_width = 0.22
+forward_deadband = 0.025
+forward_upright_pitch_scale = 0.35
+pitch_penalty_weight = 2.8
+ground_pitch_error_weight = 0.45
+ground_pitch_rate_weight = 0.20
+
+[task.scut_rough_reward.braking]
+distance_weight = 0.95
+recovery_speed_weight = 0.82
+
+[task.locomotion]
+leg_torque_limit = 20.0
+stationary_episode_fraction = 0.20
+scut_ground_bars_fraction = 0.15
+scut_ground_compound_fraction = 0.20
+scut_ground_single_side_fraction = 0.10
+scut_ground_speed_bump_fraction = 0.06
+
+[task.locomotion.special_mode_commands]
+rel_standing_envs = 0.12
+resampling_time_range = [3.0, 5.5]
+min_episode_time = 0.5
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_straight"
+rel_envs = 0.52
+lin_vel_x = [[-2.70, -2.30], [2.30, 2.70]]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "precision_turn"
+rel_envs = 0.15
+lin_vel_x = [0.0, 0.0]
+ang_vel_z = [[-2.95, -2.65], [-2.1, -1.9], [-1.3, -1.1], [1.1, 1.3], [1.9, 2.1], [2.65, 2.95]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_low"
+rel_envs = 0.10
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-7.0, -4.5], [4.5, 7.0]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_mid"
+rel_envs = 0.08
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-10.0, -7.0], [7.0, 10.0]]
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.25
+speed_range = [0.5, 2.70]
+drive_seconds = [2.5, 4.0]
+stop_seconds = [2.0, 4.0]
+acceleration = 4.0
+
+[ppo]
+save_interval = 20
+max_action_std = 0.14
+init_checkpoint_min_std = 0.08
+
+[ppo.algorithm]
+clip_param = 0.15
+learning_rate = 1.0e-04
+schedule = "fixed"
+num_mini_batches = 12

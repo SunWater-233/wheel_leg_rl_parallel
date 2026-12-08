@@ -1,6 +1,6 @@
 """Single source of truth for Wheel Leg V0.2 physical, kinematic, and control-contract constants."""
 
-from configs.schema.constants import TRAINING_DIR
+from configs.schema.constants import TRAINING_DIR, V02_WHEEL_LINEAR_SPEED_LIMIT
 
 
 MODEL_PATH = TRAINING_DIR / "assets/wheel_leg_xml_V0.2/wheel_leg_ground.xml"
@@ -11,7 +11,7 @@ HOME_HEIGHT = 0.2370327302
 MIN_HEIGHT = 0.12
 WHEEL_RADIUS = 0.058
 HALF_TRACK = 0.21865
-WHEEL_TARGET_LIMIT = 2.9224 / WHEEL_RADIUS
+WHEEL_TARGET_LIMIT = V02_WHEEL_LINEAR_SPEED_LIMIT / WHEEL_RADIUS
 STANCE_SPAWN_GAP = 0.002
 
 LEG_KP = 100.0

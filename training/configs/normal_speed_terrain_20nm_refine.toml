@@ -1,0 +1,67 @@
+# Warm-start from model_80. Add precision around the deployable cruise command
+# on flat ground, alongside the existing obstacle and disturbance rehearsal.
+extends = "normal_speed_terrain_20nm.toml"
+
+[task.scut_rough_reward.tracking]
+flat_fast_min_vx = 2.2
+flat_fast_vx_reward_weight = 6.0
+flat_fast_vx_error_width = 0.055
+flat_fast_pitch_weight = 0.18
+
+[task.scut_rough_reward.braking]
+distance_weight = 1.05
+recovery_seconds = 1.8
+recovery_speed_weight = 1.15
+recovery_pitch_weight = 0.90
+
+[task.scut_rough_reward.flat_start_stop]
+park_position_weight = 1.30
+
+[task.locomotion]
+scut_ground_bars_fraction = 0.14
+scut_ground_compound_fraction = 0.17
+scut_ground_single_side_fraction = 0.12
+
+[task.locomotion.special_mode_commands]
+resampling_time_range = [3.5, 5.5]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "cruise_2p5"
+rel_envs = 0.34
+lin_vel_x = [[-2.50, -2.50], [2.50, 2.50]]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "dash_straight"
+rel_envs = 0.23
+lin_vel_x = [[-2.70, -2.20], [2.20, 2.70]]
+ang_vel_z = [0.0, 0.0]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "precision_turn"
+rel_envs = 0.15
+lin_vel_x = [0.0, 0.0]
+ang_vel_z = [[-2.95, -2.65], [-2.1, -1.9], [-1.3, -1.1], [1.1, 1.3], [1.9, 2.1], [2.65, 2.95]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_low"
+rel_envs = 0.10
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-7.0, -4.5], [4.5, 7.0]]
+
+[[task.locomotion.special_mode_commands.modes]]
+name = "spin_mid"
+rel_envs = 0.08
+lin_vel_x = [-0.1, 0.1]
+ang_vel_z = [[-10.0, -7.0], [7.0, 10.0]]
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.27
+
+[ppo]
+save_interval = 15
+max_action_std = 0.10
+init_checkpoint_min_std = 0.05
+
+[ppo.algorithm]
+learning_rate = 6.0e-05

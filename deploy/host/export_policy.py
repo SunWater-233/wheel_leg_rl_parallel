@@ -810,6 +810,11 @@ def export_bundle(
             "half_track": 0.21865,
             "leg_action_scale": float(loco.get("leg_action_scale", 0.0)) or 0.20,
             "leg_offset_limit": float(loco.get("leg_offset_limit", 0.35)),
+            "step_up_decoder": (
+                dict(loco["step_up_decoder"])
+                if isinstance(loco.get("step_up_decoder"), dict) and loco["step_up_decoder"].get("enabled", False)
+                else {"enabled": False}
+            ),
             "wheel_action_scale": 10.0,
             "wheel_target_limit": WHEEL_TARGET_LIMIT,
             "leg_torque_limit": float(loco.get("leg_torque_limit", 40.0)),

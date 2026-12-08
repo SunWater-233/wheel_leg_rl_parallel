@@ -1,0 +1,39 @@
+# V0.2 Stage 05B: Full SCUT/Fudan 20 Nm Firmware-Compliant Single-Step Climbing (100/150/180/200/220 mm)
+# Warm-started from Stage 05A v2 checkpoint; includes pitch-catch shaping, balanced L/R partial spawns, & SC toggle semantics.
+extends = "stage_05a_step_up_20nm_l01.toml"
+
+[task.termination]
+instant_pitch_deg = 42.0
+sustained_pitch_deg = 32.0
+sustained_pitch_seconds = 0.40
+plate_fall_force_n = 0.0
+
+[task.locomotion]
+stairs_flat_fraction = 0.12
+step_up_fraction = 0.88
+step_up_heights = [0.10, 0.15, 0.18, 0.20, 0.22]
+step_up_variant_weights = [0.15, 0.20, 0.20, 0.25, 0.20]
+
+[task.locomotion.stairs_task]
+step_up_climb_speeds = [0.80, 1.00, 1.20, 1.50, 1.80, 2.00]
+step_up_low_speed_prob = 0.16
+step_up_partial_spawn_prob = 0.25
+step_up_late_raise_prob = 0.35
+step_up_post_climb_lower_prob = 0.50
+step_up_sc_cancel_prob = 0.08
+step_up_mid_release_prob = 0.06
+step_up_progress_weight = 2.0
+step_up_retract_guide_weight = 2.0
+step_up_lag_progress_weight = 2.6
+step_up_lead_hold_weight = 1.6
+step_up_redline_weight = 2.4
+step_up_sat_penalty_weight = 0.8
+
+[ppo]
+save_interval = 25
+max_action_std = 0.55
+init_checkpoint_min_std = 0.25
+
+[ppo.algorithm]
+entropy_coef = 0.002
+learning_rate = 1.2e-04

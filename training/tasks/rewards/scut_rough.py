@@ -283,19 +283,28 @@ class ScutRoughReward:
             )
         overflow_weight = cfg["leg_action_overflow_weight"]
         if overflow_weight > 0.0:
-            scale = env.leg_action_scale
-            hard_limit_rad = getattr(env, "leg_offset_limit", 0.35)
-            flat_limit_rad = cfg.get("flat_leg_offset_limit", 0.0)
-            if flat_limit_rad > 0.0:
-                if has_slide:
-                    limit_rad = torch.where(sliding, hard_limit_rad, flat_limit_rad)[:, None]
-                else:
-                    limit_rad = flat_limit_rad
-                # Normalize excess to baseline 0.20 rad units so overflow_weight preserves physical stiffness.
-                overflow = ((actions[:, :4].abs() * scale - limit_rad).clamp_min(0.0) / 0.20).square().sum(dim=1)
+            su_dec = getattr(env, "step_up_decoder", None)
+            if su_dec is not None and su_dec.enabled:
+                scaled = actions[:, :4] * su_dec.leg_action_scale
+                hip_lo, hip_hi = su_dec.hip_offset_bounds
+                hk_lo, hk_hi = su_dec.hipknee_offset_bounds
+                hip_ex = (hip_lo - scaled[:, 0:2]).clamp_min(0.0) + (scaled[:, 0:2] - hip_hi).clamp_min(0.0)
+                hk_ex = (hk_lo - scaled[:, 2:4]).clamp_min(0.0) + (scaled[:, 2:4] - hk_hi).clamp_min(0.0)
+                overflow = (torch.cat((hip_ex, hk_ex), dim=1) / 0.20).square().sum(dim=1)
             else:
-                leg_limit = hard_limit_rad / scale
-                overflow = (actions[:, :4].abs() - leg_limit).clamp_min(0.0).square().sum(dim=1)
+                scale = env.leg_action_scale
+                hard_limit_rad = getattr(env, "leg_offset_limit", 0.35)
+                flat_limit_rad = cfg.get("flat_leg_offset_limit", 0.0)
+                if flat_limit_rad > 0.0:
+                    if has_slide:
+                        limit_rad = torch.where(sliding, hard_limit_rad, flat_limit_rad)[:, None]
+                    else:
+                        limit_rad = flat_limit_rad
+                    # Normalize excess to baseline 0.20 rad units so overflow_weight preserves physical stiffness.
+                    overflow = ((actions[:, :4].abs() * scale - limit_rad).clamp_min(0.0) / 0.20).square().sum(dim=1)
+                else:
+                    leg_limit = hard_limit_rad / scale
+                    overflow = (actions[:, :4].abs() - leg_limit).clamp_min(0.0).square().sum(dim=1)
             cost = cost + overflow_weight * overflow
         return cost
 
@@ -455,6 +464,18 @@ class ScutRoughReward:
             motion_cost += self.park_pitch_band_cost(ang_vel[:, 1], fixed_height_gate)
         forward_error = forward_target - measured_forward
         yaw_error = yaw_target - ang_vel[:, 2]
+        flat_fast_weight = tracking.get("flat_fast_vx_reward_weight", 0.0)
+        flat_fast_pitch_weight = tracking.get("flat_fast_pitch_weight", 0.0)
+        flat_fast_reward = 0.0
+        if flat_fast_weight or flat_fast_pitch_weight:
+            wheels_loaded = contact[:, env.wheel_links, 2] > regularization["unloaded_wheel_force_threshold"]
+            flat_fast = (
+                (env.surface == 0) & ~airborne & ~fallen & ~bad_contact & wheels_loaded.all(dim=1)
+                & (forward_target.abs() >= tracking["flat_fast_min_vx"]) & (yaw_target.abs() <= 0.25)
+            )
+            flat_fast_reward = flat_fast * flat_fast_weight * torch.exp(
+                -forward_error.square() / tracking["flat_fast_vx_error_width"]
+            )
         height_error = env.body_clearance - (env.commands[:, 2] + env.body_height_offset)
         if tracking["use_projected_leg_height"]:
             projected_error = env.measured_heights.mean(dim=1) - env.commands[:, 2]
@@ -466,7 +487,7 @@ class ScutRoughReward:
             -forward.square() / tracking["tilt_speed_width"]
         )
         pitch_cost = tracking["pitch_penalty_weight"] * (tilt_scale * gx).square()
-        if tracking["ground_pitch_error_weight"] or tracking["ground_pitch_rate_weight"]:
+        if tracking["ground_pitch_error_weight"] or tracking["ground_pitch_rate_weight"] or flat_fast_pitch_weight:
             pitch_rate = ang_vel[:, 1]
             zero = torch.zeros_like(gx)
             # Resolve small errors near level while retaining a gradient through large excursions.
@@ -474,6 +495,8 @@ class ScutRoughReward:
             rate_error = smooth_l1_loss(pitch_rate / tracking["ground_pitch_rate_scale"], zero, reduction="none")
             pitch_cost += (tracking["ground_pitch_error_weight"] * angle_error
                            + (~airborne) * tracking["ground_pitch_rate_weight"] * rate_error)
+            if flat_fast_pitch_weight:
+                pitch_cost += flat_fast * flat_fast_pitch_weight * (angle_error + rate_error)
         roll_cost = tracking["roll_penalty_weight"] * (tilt_scale * gy).square()
         if tracking["flat_roll_error_weight"] or tracking["flat_roll_rate_weight"]:
             flat_grounded = (env.surface == 0) & ~airborne
@@ -527,6 +550,7 @@ class ScutRoughReward:
             * forward_upright_gate
             * vel_height_gate
             * torch.exp(-forward_error.clamp(-forward_clip, forward_clip).square() / tracking["forward_error_width"])
+            + flat_fast_reward
             - (tracking["forward_error_scale"] * forward_error).square()
             + tracking["yaw_reward_weight"]
             * vel_height_gate

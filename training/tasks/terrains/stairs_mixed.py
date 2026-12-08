@@ -60,6 +60,14 @@ class StairsMixedLanes(ScutGroundLanes):
             self.staged_bars = False
             self.isolated_bars = False
             self.surfaces = self.surface_names(settings)
+            n_var = max(
+                3,
+                len(self.step_up_heights) if self.step_up_fraction > 0.0 else 0,
+                len(self.step_down_heights) if self.step_down_fraction > 0.0 else 0,
+            )
+            self.variants = n_var
+            self.difficulties = tuple(i / max(n_var - 1, 1) for i in range(n_var))
+            self.variant_weights = tuple(1.0 / n_var for _ in range(n_var))
             self.spacing = 0.10
             self.lane_width = 4.5
             self.lateral_limit = 1.9
@@ -93,11 +101,18 @@ class StairsMixedLanes(ScutGroundLanes):
         self.field[:, -1] = self.field[:, -2]
 
         # Variant weights per surface
+        def _fit_weights(w):
+            vals = list(w[:self.variants])
+            if len(vals) < self.variants:
+                vals.extend([vals[-1] if vals else 1.0] * (self.variants - len(vals)))
+            tot = sum(vals) or 1.0
+            return tuple(v / tot for v in vals)
+
         overrides = {}
         if self.step_down_variant_weights:
-            overrides[STEP_DOWN_SURFACE] = self.step_down_variant_weights
+            overrides[STEP_DOWN_SURFACE] = _fit_weights(self.step_down_variant_weights)
         if self.step_up_variant_weights:
-            overrides[STEP_UP_SURFACE] = self.step_up_variant_weights
+            overrides[STEP_UP_SURFACE] = _fit_weights(self.step_up_variant_weights)
         if overrides:
             base = self.surface_variant_weights or tuple(self.variant_weights for _ in self.surfaces)
             self.surface_variant_weights = tuple(

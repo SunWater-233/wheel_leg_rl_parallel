@@ -1,0 +1,26 @@
+# Stage 1: start from refinement model_15. Rehearse full-command launches,
+# cruise and release on flat ground, with the inherited SCUT obstacle lanes.
+extends = "normal_speed_terrain_20nm_refine.toml"
+
+[task.scut_rough_reward.tracking]
+flat_fast_vx_reward_weight = 8.0
+flat_fast_vx_error_width = 0.040
+flat_fast_pitch_weight = 0.26
+
+[task.scut_rough_reward.braking]
+recovery_seconds = 2.1
+recovery_speed_weight = 1.35
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.42
+speed_range = [2.50, 2.50]
+drive_seconds = [3.5, 4.5]
+stop_seconds = [2.5, 4.0]
+
+[ppo]
+save_interval = 15
+max_action_std = 0.09
+init_checkpoint_min_std = 0.05
+
+[ppo.algorithm]
+learning_rate = 5.0e-05

@@ -34,7 +34,7 @@
     "wheel_kd": [0.6, 0.6]
   },
   "torque_limits_nm": {
-    "leg": 40.0,
+    "leg": 20.0,
     "wheel": 5.0
   }
 }

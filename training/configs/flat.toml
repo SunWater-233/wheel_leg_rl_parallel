@@ -23,6 +23,10 @@ forward_error_clip = 1.0     # 计算指数奖励时，纵向速度误差的绝�
 forward_error_width = 0.5    # 纵向速度跟踪的指数奖励宽度
 forward_error_scale = 0.25   # 纵向速度误差先乘此值再平方扣分
 forward_upright_pitch_scale = 0.30 # 纵向速度指数奖励的俯仰直立门控尺度（按重力前向分量计，填 0 时关闭）
+flat_fast_min_vx = 2.2       # 平地高速直线跟踪的最小纵向指令绝对值，m/s
+flat_fast_vx_reward_weight = 0.0 # 平地双轮接地时的高速精确速度奖励
+flat_fast_vx_error_width = 0.055 # 高速速度指数奖励宽度，(m/s)^2
+flat_fast_pitch_weight = 0.0 # 平地高速直线额外俯仰角和角速度代价
 vel_height_gate_enabled = false    # 速度/转向跟踪奖励的高度误差门控（防为了追速/旋转牺牲腿高“坐船”）
 vel_height_gate_flat_only = false  # 仅在平地接地时启用速度高度门控，复杂地形放开满额跟踪梯度（对齐华南虎二阶段）
 vel_height_gate_full_error = 0.05  # 高度绝对误差不大于此值时门控为 1，单位为米
@@ -296,6 +300,15 @@ step_up_heights = [0.10, 0.16, 0.20]    # 垂直上台阶三档高度 (m)，对�
 step_down_variant_weights = []    # 垂直下台阶三档采样权重
 step_up_variant_weights = []      # 垂直上台阶三档采样权重
 
+[task.locomotion.step_up_decoder]
+enabled = false
+leg_action_scale = 0.35
+hip_offset_bounds = [-0.65, 1.75]
+hipknee_offset_bounds = [-1.25, 1.25]
+l0_bounds = [0.148, 0.340]
+max_target_theta_deg = 75.0
+max_target_rate_rad_s = 14.0
+
 [task.locomotion.heading_hold]
 enabled = false             # 零转向指令时锁定当前航向
 gain = 2.5                  # 航向角误差转换为转向角速度的比例系数，单位为 1/s
@@ -401,6 +414,7 @@ support_power_weight = 0.0
 # 垂直立面正倒车下台阶与正向自主上台阶（含低速安全退出）任务配置。
 [task.locomotion.stairs_task]
 step_down_speeds = [0.35, 0.55, 0.80, 1.20]
+step_down_reverse_probability = 0.50
 step_down_height_range = [0.19, 0.26]
 step_down_skew_rad = 0.28
 step_down_edge_release_prob = 0.45
@@ -421,6 +435,18 @@ step_up_progress_weight = 0.0
 step_up_safe_exit_weight = 0.0
 step_up_allow_body_slide = false
 step_up_standup_spawn_prob = 0.0
+step_up_v2 = false
+step_up_partial_spawn_prob = 0.0
+step_up_late_raise_prob = 0.0
+step_up_post_climb_lower_prob = 0.0
+step_up_sc_cancel_prob = 0.0
+step_up_redline_weight = 0.0
+step_up_sat_penalty_weight = 0.0
+step_up_retract_guide_weight = 0.0
+step_up_lag_progress_weight = 0.0
+step_up_lead_hold_weight = 0.0
+step_up_terminate_theta_deg = 85.0
+step_up_terminate_min_height_m = 0.02
 
 # PPO 每轮的采样和保存设置。
 [ppo]

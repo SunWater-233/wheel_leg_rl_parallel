@@ -1,0 +1,33 @@
+# Warm-start from normal_speed_terrain_20nm_refine_20261208/model_105.pt.
+extends = "normal_speed_terrain_20nm_refine.toml"
+
+[task.locomotion]
+terrain = "stairs_mixed"
+stairs_flat_fraction = 0.30
+stairs_legacy_fraction = 0.50
+step_down_fraction = 0.20
+step_up_fraction = 0.0
+step_down_heights = [0.10, 0.15, 0.20]
+step_down_variant_weights = [0.25, 0.35, 0.40]
+scut_ground_bars_fraction = 0.08
+scut_ground_compound_fraction = 0.075
+scut_ground_single_side_fraction = 0.17
+scut_ground_speed_bump_fraction = 0.045
+
+[task.locomotion.stairs_task]
+step_down_reverse_probability = 0.65
+step_down_edge_release_prob = 0.45
+step_down_landing_release_prob = 0.45
+step_down_brake_accel = 4.0
+step_down_edge_pitch_rate_weight = 1.2
+step_down_clearance_weight = 4.5
+step_down_brake_slip_weight = 3.5
+plate_contact_impulse_weight = 2.5
+
+[ppo]
+save_interval = 15
+max_action_std = 0.09
+init_checkpoint_min_std = 0.05
+
+[ppo.algorithm]
+learning_rate = 4.0e-05

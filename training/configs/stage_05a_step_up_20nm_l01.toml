@@ -1,0 +1,185 @@
+# V0.2 Stage 05A: 20 Nm Firmware-Compliant Single-Step Climbing (Curriculum L0+L1: 100/150/180 mm)
+# Warm-started from frozen real-robot baseline model_49.pt (same 28D x 5 + 25-frame RMA student contract).
+extends = "stage_02_teacher_terrain.toml"
+
+[task]
+episode_seconds = 10.0
+use_cad_base_hull = false
+use_cad_split_base = true
+forward_command = [-2.5, 2.5]
+yaw_command = [-10.0, 10.0]
+
+[task.termination]
+instant_pitch_deg = 40.0
+sustained_pitch_deg = 28.0
+sustained_pitch_seconds = 0.35
+plate_fall_force_n = 0.0
+
+[task.scut_rough_reward.tracking]
+forward_reward_weight = 2.4
+pitch_penalty_weight = 1.8
+roll_penalty_weight = 2.8
+height_reward_weight = 1.3
+height_error_scale = 10.0
+
+[task.scut_rough_reward.motion]
+action_delta_weight = 0.012
+leg_action_curvature_weight = 0.025
+leg_diff_curvature_weight = 0.25
+wheel_action_curvature_weight = 0.025
+leg_action_overflow_weight = 0.15
+leg_velocity_weight = 0.0015
+wheel_gap_threshold_weight = 0.4
+wheel_gap_scale = 2.0
+
+[task.scut_rough_reward.regularization]
+torque_weight = 2e-05
+vertical_velocity_weight = 0.25
+body_angular_velocity_weight = 0.08
+nonwheel_contact_weight = 1.5
+fall_weight = 25.0
+
+[task.scut_rough_reward.braking]
+enabled = true
+preserve_across_airborne = true
+terrain_surfaces = false
+recontact_trigger = true
+
+[task.domain_randomization]
+enabled = true
+nominal_probability = 0.20
+contact_friction = [0.55, 0.70, 0.85, 1.00]
+body_mass_scale = [0.92, 1.10]
+com_jitter_xyz = [0.015, 0.015, 0.015]
+spring_force_scale = [0.85, 1.12]
+leg_kp_scale = [0.85, 1.15]
+leg_kv_scale = [0.75, 1.25]
+wheel_kv_scale = [0.80, 1.15]
+wheel_armature_scale = [0.75, 1.35]
+
+[task.locomotion]
+rma_mode = "finetune"
+leg_torque_limit = 20.0
+wheel_torque_limit = 5.0
+wheel_armature = 0.005
+wheel_backlash_deg = [0.0, 1.4]
+leg_target_delay_steps = [5, 11]
+leg_target_lpf_tau_s = [0.0, 0.0]
+leg_torque_lpf_tau_s = [0.004, 0.011]
+leg_fb_delay_steps = [0, 2]
+leg_vel_delay_steps = [1, 3]
+wheel_target_delay_steps_range = [8, 15]
+imu_obs_delay_steps = [1, 5]
+height_range = [0.17, 0.33]
+obstacle_height_range = []
+hard_obstacle_height_range = []
+height_nominal = 0.20
+height_max_probability = 0.15
+height_rate = 0.45
+height_acceleration = 2.0
+stationary_episode_fraction = 0.15
+terrain = "stairs_mixed"
+terrain_traversal = true
+stairs_flat_fraction = 0.10
+stairs_legacy_fraction = 0.0
+step_down_fraction = 0.0
+step_up_fraction = 0.90
+step_up_heights = [0.06, 0.10, 0.14, 0.18]
+step_up_variant_weights = [0.20, 0.30, 0.25, 0.25]
+scut_ground_bars_fraction = 0.10
+scut_ground_bars_reverse_probability = 0.50
+scut_ground_compound_fraction = 0.0
+scut_ground_single_side_fraction = 0.0
+scut_ground_speed_bump_fraction = 0.0
+scut_ground_bars_variant_weights = []
+scut_ground_bars_speed_levels = []
+scut_ground_rough_slope_variant_weights = []
+scut_ground_rough_slope_low_height_probability = 0.0
+
+[task.locomotion.step_up_decoder]
+enabled = true
+leg_action_scale = 0.35
+hip_offset_bounds = [-0.65, 1.75]
+hipknee_offset_bounds = [-1.25, 1.25]
+l0_bounds = [0.148, 0.340]
+max_target_theta_deg = 75.0
+max_target_rate_rad_s = 14.0
+
+[task.locomotion.low_recovery]
+flat_episode_fraction = 0.0
+
+[task.locomotion.special_mode_commands.start_stop]
+flat_episode_fraction = 0.15
+stop_seconds = [1.5, 3.5]
+
+[task.locomotion.terrain_commands]
+enabled = false
+
+[task.locomotion.terrain_curriculum]
+enabled = false
+
+[task.locomotion.events]
+enabled = true
+push_interval_seconds = [6.0, 10.0]
+push_vel_xy = 0.15
+push_ang_vel_xy = 0.25
+wrench_interval_seconds = [5.0, 9.0]
+external_force_xyz = [5.0, 5.0, 3.0]
+external_torque_xyz = [0.6, 0.6, 0.4]
+wrench_zero_probability = 0.50
+reset_roll_pitch_rad = 0.08
+reset_yaw_rad = 0.12
+reset_joint_pos_rad = 0.04
+reset_lin_vel = 0.15
+reset_ang_vel = 0.25
+air_drop_flat_fraction = 0.0
+
+[task.locomotion.stairs_task]
+step_up_v2 = true
+step_up_allow_body_slide = false
+step_up_standup_spawn_prob = 0.0
+step_up_climb_speeds = [0.90, 1.20, 1.50, 1.80, 2.00]
+step_up_low_speeds = [0.10, 0.20]
+step_up_low_speed_prob = 0.08
+step_up_height_range = [0.29, 0.33]
+step_up_skew_rad = 0.22
+step_up_mid_release_prob = 0.0
+step_up_stall_window_s = 0.45
+step_up_partial_spawn_prob = 0.25
+step_up_late_raise_prob = 0.25
+step_up_post_climb_lower_prob = 0.50
+step_up_sc_cancel_prob = 0.0
+plate_contact_impulse_weight = 0.10
+step_up_progress_weight = 1.8
+step_up_retract_guide_weight = 1.6
+step_up_lag_progress_weight = 2.4
+step_up_lead_hold_weight = 1.4
+step_up_redline_weight = 2.0
+step_up_sat_penalty_weight = 0.6
+step_up_safe_exit_weight = 1.8
+step_up_terminate_theta_deg = 85.0
+step_up_terminate_min_height_m = 0.02
+
+[ppo]
+save_interval = 25
+max_action_std = 0.85
+init_checkpoint_min_std = 0.45
+
+[ppo.rma]
+teacher_lr_scale = 1.0
+teacher_context_lr_scale = 1.0
+adapter_action_weight = 0.0
+
+[ppo.algorithm]
+clip_param = 0.20
+entropy_coef = 0.006
+num_learning_epochs = 5
+num_mini_batches = 8
+learning_rate = 2.0e-04
+desired_kl = 0.015
+
+[ppo.algorithm.symmetry]
+enabled = true
+use_data_augmentation = true
+use_mirror_loss = true
+mirror_loss_coeff = 1.0

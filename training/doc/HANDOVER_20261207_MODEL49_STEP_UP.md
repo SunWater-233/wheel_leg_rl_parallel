@@ -8,6 +8,8 @@
 
 现有成果是日志诊断、设计方案和参考源码定位。上阶分支尚未实现，重训尚未启动。12 月 6 日混训报告已记录平地变高退化。12 月 7 日上机的是 BC v3，日志显示驻稳 pitch 也有退化。该权重仿真上阶通过 41/96，其中 0.1 和 0.2 m/s 两档指令为 0/32。 [上一轮报告](TRAINING_REPORT_20261206_WHEEL_LEG_STAIRS_SPEED.md) · [BC v3 上阶结果](training/outputs/plan_20261207_m49_anchor/init_bc_v3/iter0_step_up.csv)
 
+本任务对应 **Stage 05 单级上台阶**，直接从现有 `model_49.pt` 开始。`stage_04_support_polish.toml` 用于复现常态支撑精修。Stage 05 的独立行程、接触阶段和切换逻辑实现后，再注册上阶训练配置。 [训练配置索引](training/configs/README.md)
+
 ## 基线和实机证据
 
 - **基线权重**为 `model_49.pt`，SHA-256 为 `4eb6ac6b6f05e6b419ea66f2c972add3d380ab29103e650d621213046c354e0e`。旧腿动作缩放为 `0.20`，物理偏移限幅为 `±0.35 rad`。 [权重](training/outputs/rma_support_recovery_20261204_diff_polish/model_49.pt) · [部署包](deploy/host/bundles/v02_rma_scratch_support_diff_polish_model_49/policy_meta.json) · [训练配置](training/configs/stage_04_support_polish.toml)
@@ -38,9 +40,9 @@
 
 [Host 运行时](deploy/host/policy_runtime.py) · [USB 上行协议](deploy/wheel_leg_deploy/chassis/Application/Communication/Inc/rl_comm.h) · [固件接管](deploy/wheel_leg_deploy/chassis/Application/Tasks/Src/chassis_task.c) · [现有上阶训练任务](training/tasks/stairs_task.py)
 
-## 执行顺序
+## Stage 05 实施顺序
 
-| 阶段 | 工作与验收点 |
+| 步骤 | 工作与验收点 |
 | --- | --- |
 | 0. 复现基线 | 核验 checkpoint 和部署包 SHA，固定工况、种子、标定和时延。用同一录包跑新旧 Host 路径。上阶关闭时逐帧比较关节目标、轮速和 PD 指令，要求一致。 |
 | 1. 对齐教师和仿真 | 按接近、收腿、摆腿、落轮承重、伸腿回稳切分 LQR 轨迹。确认摆角符号、零位和实物台阶高度、边缘、台面深度。用同轨迹回放校对腿长、相位、响应滞后及负载。组织正常上阶和左右先接触示范，完整回合从台阶下起步。 |
@@ -48,7 +50,14 @@
 | 3. 扩课 | 先学低一级、正对、LQR 已验证的实际入阶速度，再逐步扩大高度、速度、起步距离和镜像小偏角。各档混入单侧低摩擦、早晚触发、收杆和只上一轮的样本。困难档达标后继续采旧档。正式评测关闭 `allow_body_slide`，从台阶下完整接近。 |
 | 4. 回归和上车 | 固定留出种子做仿真配对，验证训练权重与部署输出一致。通过后做同车实机 A/B，记录视频、500 Hz 遥测和实际接管标志。保存上阶成功、单侧补爬、退出和切回后的典型失败轨迹。 |
 
-现有入口是 [训练 README](training/README.md)、[step_up 评测](training/eval/step_up.py) 和 [部署导出](deploy/host/README.md)。`eval.step_up` 已有 `--hw-timing`、`--split-base`、`--step-heights`、`--speeds`、`--skews`。扩展评测时把左先上、右先上、双轮在下层卡住分组，加入实际承重时间差和单侧饱和持续时间。现有训练任务的收腿奖励主要取平均值，卡阶检测使用较高一侧的轮高增量，优先补上落后轮的判据。
+现有上阶评测使用新的默认工况。以下命令在 `training/` 下运行，按左偏、正对、右偏跑一轮旧策略基线。台阶高度参数按现场尺寸调整。 [step_up 评测](training/eval/step_up.py) · [默认评测工况](training/eval/profiles/flat_motion.toml) · [部署导出](deploy/host/README.md)
+
+```powershell
+$base = "outputs/rma_support_recovery_20261204_diff_polish/model_49.pt"
+uv run --locked python -m eval.step_up $base --hw-timing --split-base --step-heights 0.10 --skews=-0.14,0,0.14 --output outputs/repro_model49_baseline/step_up.csv
+```
+
+扩展评测时把左先上、右先上、双轮在下层卡住分组，加入实际承重时间差和单侧饱和持续时间。现有训练任务的收腿奖励主要取平均值，卡阶检测使用较高一侧的轮高增量，优先补上落后轮的判据。 [上阶训练任务](training/tasks/stairs_task.py)
 
 ## 验收与交付
 

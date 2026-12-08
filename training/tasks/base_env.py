@@ -150,6 +150,12 @@ class FlatEnv(VecEnv):
     def _apply_external_wrench(self):
         """Optional external generalized wrench hook before each physics substep."""
 
+    def _before_control_step(self, actions):
+        """Optional hook called once per 50 Hz control step before physics substeps."""
+
+    def _after_physics_substep(self):
+        """Optional hook called after every 2 ms physics substep (e.g., firmware redline tracking)."""
+
     def _init_delay_buffers(self):
         use_vector_delay = (
             self.leg_target_delay_range is not None
@@ -296,6 +302,7 @@ class FlatEnv(VecEnv):
         self._apply_springs()
         self._apply_external_wrench()
         self.scene.step(update_visualizer=self.step_visualizer)
+        self._after_physics_substep()
 
     def _effective_recorded_actions(self, actions):
         return actions
@@ -334,8 +341,11 @@ class FlatEnv(VecEnv):
         if actions.shape != self.last_actions.shape:
             raise ValueError(f"Expected actions shaped {tuple(self.last_actions.shape)}, got {tuple(actions.shape)}")
         actions = actions.clamp(-10.0, 10.0)
+        self._current_substep = 0
+        self._before_control_step(actions)
         if self.leg_delay_steps is not None:
             for substep in range(self.decimation):
+                self._current_substep = substep
                 if self.leg_lpf_alpha is not None:
                     self._apply_controls(self._filter_leg_actions(self._select_delayed_actions(actions, substep)))
                 elif substep in self._action_update_substeps:
@@ -350,6 +360,7 @@ class FlatEnv(VecEnv):
         elif self.leg_lpf_alpha is not None:
             delay = self.wheel_target_delay_steps
             for substep in range(self.decimation):
+                self._current_substep = substep
                 wheel_act = self.last_actions[:, 4:] if substep < delay else actions[:, 4:]
                 self._apply_controls(self._filter_leg_actions(torch.cat((actions[:, :4], wheel_act), dim=1)))
                 self._physics_step()
@@ -363,9 +374,11 @@ class FlatEnv(VecEnv):
             delay = self.wheel_target_delay_steps
             if delay:
                 # Update the legs immediately and hold the previous wheel targets until the delayed step.
+                self._current_substep = 0
                 previous_wheels = torch.cat((actions[:, :4], self.last_actions[:, 4:]), dim=1)
                 self._apply_controls(previous_wheels)
             for substep in range(self.decimation):
+                self._current_substep = substep
                 if substep == delay:
                     actions = self._apply_controls(actions)
                 self._physics_step()

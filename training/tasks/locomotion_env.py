@@ -18,6 +18,11 @@ import torch
 
 from configs.schema import MAX_FORWARD_ACCELERATION, MAX_FORWARD_SPEED
 from parking_reference import CONTEXT_WIDTH, ParkingReference
+from step_up_decoder import (
+    StepUpDecoderSpec,
+    decode_step_up_leg_targets_torch,
+    vmc_from_unified_legs_torch,
+)
 from robots.v02.adapter import WheelLegFlatEnv
 from robots.v02.spec import HALF_TRACK, HOME_JOINTS, STANCE_SPAWN_GAP, WHEEL_TARGET_LIMIT
 from robots.v02.stance import solve_stances
@@ -196,6 +201,21 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         vel_delay = settings.get("leg_vel_delay_steps", (0, 0))
         if any(tau_lpf) or any(fb_delay) or any(vel_delay):
             self.leg_actuator = LegTorqueActuator(self, tau_lpf, fb_delay, vel_delay)
+        self.step_up_decoder = StepUpDecoderSpec.from_dict(settings.get("step_up_decoder"))
+        self.eval_group_decoders = None
+        self._leg_target_u_cur = self.commands.new_zeros((self.num_envs, 4))
+        self._leg_target_u_prev1 = self.commands.new_zeros((self.num_envs, 4))
+        self._leg_target_u_prev2 = self.commands.new_zeros((self.num_envs, 4))
+        self.substep_max_abs_theta_rad = self.commands.new_zeros(self.num_envs)
+        self.substep_min_leg_height_vmc = self.commands.new_full((self.num_envs,), 10.0)
+        self.substep_max_abs_pitch_rad = self.commands.new_zeros(self.num_envs)
+        self.substep_max_abs_roll_rad = self.commands.new_zeros(self.num_envs)
+        self.substep_leg_sat_frac = self.commands.new_zeros((self.num_envs, 4))
+        self._substep_sat_hits = self.commands.new_zeros((self.num_envs, 4))
+        self._substep_count = 0
+        self._monitor_substep_redlines = bool(
+            self.step_up_decoder.enabled or (self.stairs_task is not None and self.stairs_task.active)
+        )
         self.scut_reward = ScutRoughReward(self, airborne_minimum_height=self.height_low + self.body_height_offset)
 
     def _init_height_and_poses(self, settings):
@@ -234,6 +254,7 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
         self.motion_scales = self.commands.new_tensor((1.0, 1.0, 5.0))
         ranges = self.cfg["forward_command"], self.cfg["yaw_command"], settings["height_range"]
         self.command_lower, self.command_upper = self.commands.new_tensor(ranges).T
+        self.forward_speed_reference = max(MAX_FORWARD_SPEED, *map(abs, ranges[0]))
         self.motion_step = self.commands.new_tensor((self.forward_acceleration, self.yaw_acceleration))
         self.motion_step = self.motion_step.expand(self.num_envs, -1).clone() * self.control_dt
         self.manual_forward_acceleration = settings["manual_forward_acceleration"]
@@ -614,6 +635,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             self.leg_actuator.reset(ids)
         if self.wheel_transmission is not None:
             self.wheel_transmission.reset(ids)
+        self.sync_leg_target_history(ids)
+        self.substep_max_abs_theta_rad[ids] = 0.0
+        self.substep_min_leg_height_vmc[ids] = 10.0
+        self.substep_max_abs_pitch_rad[ids] = 0.0
+        self.substep_max_abs_roll_rad[ids] = 0.0
+        self.substep_leg_sat_frac[ids] = 0.0
         self._reset_delay_buffers(ids)
         if self.heading_hold_enabled:
             actual_yaw = self._yaw_from_quat(qpos[:, self.base_quat])
@@ -823,7 +850,104 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
     def _critic_terrain_observations(self):
         return critic_terrain_observations(self)
 
+    def sync_leg_target_history(self, ids=None):
+        """Sync 50 Hz decoded leg target history to current unified joint pose (used on reset / eval setup)."""
+        if ids is None:
+            q_u = self.robot.get_dofs_position(self.leg_dofs) * self.leg_direction
+            self._leg_target_u_cur.copy_(q_u)
+            self._leg_target_u_prev1.copy_(q_u)
+            self._leg_target_u_prev2.copy_(q_u)
+        elif ids.numel():
+            q_u = self.robot.get_dofs_position(self.leg_dofs, envs_idx=ids) * self.leg_direction
+            self._leg_target_u_cur[ids] = q_u
+            self._leg_target_u_prev1[ids] = q_u
+            self._leg_target_u_prev2[ids] = q_u
+
+    def _before_control_step(self, actions):
+        if self._monitor_substep_redlines:
+            self.substep_max_abs_theta_rad.zero_()
+            self.substep_min_leg_height_vmc.fill_(10.0)
+            self.substep_max_abs_pitch_rad.zero_()
+            self.substep_max_abs_roll_rad.zero_()
+            self._substep_sat_hits.zero_()
+            self._substep_count = 0
+        if not (self.step_up_decoder.enabled or self.eval_group_decoders is not None):
+            return
+        self._leg_target_u_prev2.copy_(self._leg_target_u_prev1)
+        self._leg_target_u_prev1.copy_(self._leg_target_u_cur)
+        nominal_u = self._poses(self.commands[:, 2])[:, self.leg_columns] * self.leg_direction
+        bias_u = self.leg_bias[None, :] * self.leg_direction
+        quat = self.robot.get_quat().contiguous()
+        gravity = inv_transform_by_quat(self.world_gravity, quat)
+        pitch_rad = torch.atan2(gravity[:, 0], gravity[:, 1:].norm(dim=1))
+        if self.eval_group_decoders is not None:
+            for s0, s1, dec in self.eval_group_decoders:
+                if isinstance(dec, StepUpDecoderSpec) and dec.enabled:
+                    self._leg_target_u_cur[s0:s1] = decode_step_up_leg_targets_torch(
+                        actions[s0:s1, :4],
+                        nominal_u[s0:s1],
+                        bias_u,
+                        pitch_rad[s0:s1],
+                        dec,
+                        prev_target_u=self._leg_target_u_prev1[s0:s1],
+                        dt=self.control_dt,
+                    )
+                else:
+                    scale, limit = dec
+                    offsets = (actions[s0:s1, :4] * scale).clamp(-limit, limit)
+                    self._leg_target_u_cur[s0:s1] = nominal_u[s0:s1] + offsets + bias_u
+        else:
+            self._leg_target_u_cur.copy_(
+                decode_step_up_leg_targets_torch(
+                    actions[:, :4],
+                    nominal_u,
+                    bias_u,
+                    pitch_rad,
+                    self.step_up_decoder,
+                    prev_target_u=self._leg_target_u_prev1,
+                    dt=self.control_dt,
+                )
+            )
+
+    def _after_physics_substep(self):
+        if not self._monitor_substep_redlines:
+            return
+        quat = self.robot.get_quat().contiguous()
+        gravity = inv_transform_by_quat(self.world_gravity, quat)
+        pitch_rad = torch.atan2(gravity[:, 0], gravity[:, 1:].norm(dim=1))
+        roll_rad = torch.atan2(-gravity[:, 1], -gravity[:, 2])
+        q_sim_u = self.robot.get_dofs_position(self.leg_dofs) * self.leg_direction
+        _, _, theta, h_vmc = vmc_from_unified_legs_torch(q_sim_u, pitch_rad)
+        torch.maximum(self.substep_max_abs_theta_rad, theta.abs().amax(dim=1), out=self.substep_max_abs_theta_rad)
+        torch.minimum(self.substep_min_leg_height_vmc, h_vmc.amin(dim=1), out=self.substep_min_leg_height_vmc)
+        torch.maximum(self.substep_max_abs_pitch_rad, pitch_rad.abs(), out=self.substep_max_abs_pitch_rad)
+        torch.maximum(self.substep_max_abs_roll_rad, roll_rad.abs(), out=self.substep_max_abs_roll_rad)
+        if self.leg_actuator is not None:
+            tau_abs = self.leg_actuator.torque.abs()
+        else:
+            tau_abs = self.robot.get_dofs_control_force(self.leg_dofs).abs()
+        self._substep_sat_hits.add_((tau_abs >= 0.95 * self.leg_torque_limit).to(tau_abs.dtype))
+        self._substep_count += 1
+
     def _leg_position_targets(self, actions):
+        if self.step_up_decoder.enabled or self.eval_group_decoders is not None:
+            if self.leg_delay_steps is not None:
+                substep = self._current_substep
+                target_u = torch.where(
+                    substep >= self.leg_delay_steps,
+                    self._leg_target_u_cur,
+                    torch.where(
+                        substep + self.decimation >= self.leg_delay_steps,
+                        self._leg_target_u_prev1,
+                        self._leg_target_u_prev2,
+                    ),
+                )
+            else:
+                target_u = self._leg_target_u_cur
+            targets = target_u * self.leg_direction
+            current = self.robot.get_dofs_position(self.leg_dofs)
+            targets = targets + tau * torch.round((current - targets) / tau)
+            return targets
         nominal = self._poses(self.commands[:, 2])[:, self.leg_columns]
         offsets = (actions[:, :4] * self.leg_action_scale).clamp(-self.leg_offset_limit, self.leg_offset_limit)
         targets = nominal + offsets * self.leg_direction + self.leg_bias
@@ -951,6 +1075,13 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             severe_flip = (gravity[:, 2] > 0.25) | (gravity[:, 1].abs() > 0.906)
             bad_grav = torch.where(allow_slide, severe_flip, bad_grav)
         fallen = body_contact | low_clearance | bad_grav | pitch_fallen
+        if self._monitor_substep_redlines:
+            self.substep_leg_sat_frac.copy_(self._substep_sat_hits / max(self._substep_count, 1))
+        if stairs_task is not None and stairs_task.active and getattr(stairs_task, "step_up_v2", False):
+            su_mask = stairs_task.is_step_up()
+            redline_theta = su_mask & (self.substep_max_abs_theta_rad >= radians(stairs_task.terminate_theta_deg))
+            redline_height = su_mask & (self.substep_min_leg_height_vmc <= stairs_task.terminate_min_height_m)
+            fallen = fallen | redline_theta | redline_height
         if self.recovery_fraction:
             fallen = check_recovery(self, fallen, out_of_bounds, gravity, contact, height_target)
         if self.directional_curriculum is not None and self.auto_commands:
@@ -1016,6 +1147,12 @@ class WheelLegLocomotionEnv(WheelLegFlatEnv):
             if not remainder:
                 self._set_height_curriculum_iteration(iteration)
         pitch = update_step_metrics_and_logs(self, extras, done, lin_vel, ang_vel)
+        if self._monitor_substep_redlines:
+            extras["substep_max_abs_theta_rad"] = self.substep_max_abs_theta_rad.clone()
+            extras["substep_min_leg_height_vmc"] = self.substep_min_leg_height_vmc.clone()
+            extras["substep_max_abs_pitch_rad"] = self.substep_max_abs_pitch_rad.clone()
+            extras["substep_max_abs_roll_rad"] = self.substep_max_abs_roll_rad.clone()
+            extras["substep_leg_sat_frac"] = self.substep_leg_sat_frac.clone()
         record_recovery_counts(self, extras)
         if self.auto_commands:
             step_events(self, done, extras["wheel_contacts"])

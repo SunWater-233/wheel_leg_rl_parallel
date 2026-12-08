@@ -9,6 +9,7 @@ from configs.schema.constants import (
     MAX_FORWARD_ACCELERATION,
     MAX_FORWARD_SPEED,
     MAX_HEIGHT_RATE,
+    V02_WHEEL_LINEAR_SPEED_LIMIT,
     YAW_REFERENCE,
 )
 
@@ -65,7 +66,8 @@ def validate_scut_reward(reward):
     divisors = {
         "tracking": {
             "forward_error_width", "yaw_error_width", "pitch_width", "roll_width",
-            "tilt_speed_width", "height_error_width", "ground_pitch_error_scale", "ground_pitch_rate_scale",
+            "flat_fast_min_vx", "flat_fast_vx_error_width", "tilt_speed_width", "height_error_width",
+            "ground_pitch_error_scale", "ground_pitch_rate_scale",
             "flat_roll_error_scale", "flat_roll_rate_scale", "flat_leg_drop_scale",
         },
         "braking": {"pitch_rate_scale", "recovery_pitch_scale", "recovery_speed_scale", "distance_scale"},
@@ -103,6 +105,8 @@ def validate_scut_reward(reward):
 
 
 def _validate_terrain_settings(task, locomotion):
+    if not 0 <= locomotion["stairs_task"]["step_down_reverse_probability"] <= 1:
+        raise ValueError("step_down_reverse_probability must be in [0, 1]")
     terrain = locomotion["terrain"]
     if locomotion["transition_stop_feedback"] and terrain != "transitions":
         raise ValueError("transition_stop_feedback requires transitions terrain")
@@ -324,11 +328,12 @@ def _validate_command_and_event_settings(task, locomotion):
             val = special[nonneg_name]
             if not isfinite(val) or val < 0.0:
                 raise ValueError(f"task.locomotion.special_mode_commands.{nonneg_name} must be finite and nonnegative")
+        forward_limit = max(MAX_FORWARD_SPEED, *map(abs, task["forward_command"]))
         if special["normal_forward_range"]:
             normalize_range_spec(
                 special["normal_forward_range"],
                 name="task.locomotion.special_mode_commands.normal_forward_range",
-                limit=MAX_FORWARD_SPEED,
+                limit=forward_limit,
             )
         if special["normal_yaw_range"]:
             normalize_range_spec(
@@ -356,7 +361,7 @@ def _validate_command_and_event_settings(task, locomotion):
                 raise ValueError(f"{prefix}.iteration_start must be a nonnegative integer")
             if type(end) is not int or (end >= 0 and end <= start):
                 raise ValueError(f"{prefix}.iteration_end must be -1 or an integer greater than iteration_start")
-            normalize_range_spec(mode["lin_vel_x"], name=f"{prefix}.lin_vel_x", limit=MAX_FORWARD_SPEED)
+            normalize_range_spec(mode["lin_vel_x"], name=f"{prefix}.lin_vel_x", limit=forward_limit)
             normalize_range_spec(mode["ang_vel_z"], name=f"{prefix}.ang_vel_z", limit=YAW_REFERENCE)
 
 
@@ -519,6 +524,21 @@ def validate_settings(settings):
     leg_offset_limit = locomotion.get("leg_offset_limit", 0.35)
     if not isfinite(leg_offset_limit) or leg_offset_limit <= 0.0:
         raise ValueError("task.locomotion.leg_offset_limit must be finite and positive")
+    su_dec = locomotion.get("step_up_decoder", {})
+    if su_dec.get("enabled", False):
+        if not isfinite(su_dec["leg_action_scale"]) or su_dec["leg_action_scale"] <= 0.0:
+            raise ValueError("task.locomotion.step_up_decoder.leg_action_scale must be positive")
+        for bname in ("hip_offset_bounds", "hipknee_offset_bounds", "l0_bounds"):
+            validate_range(su_dec, bname)
+        l0_lo, l0_hi = su_dec["l0_bounds"]
+        if not 0.12 <= l0_lo <= l0_hi <= 0.36:
+            raise ValueError("task.locomotion.step_up_decoder.l0_bounds must fit [0.12, 0.36] m")
+        max_th = su_dec["max_target_theta_deg"]
+        if not isfinite(max_th) or not 10.0 <= max_th <= 88.0:
+            raise ValueError("task.locomotion.step_up_decoder.max_target_theta_deg must be in [10, 88]")
+        max_rate = su_dec["max_target_rate_rad_s"]
+        if not isfinite(max_rate) or max_rate < 0.0:
+            raise ValueError("task.locomotion.step_up_decoder.max_target_rate_rad_s must be nonnegative")
     wheel_armature = locomotion["wheel_armature"]
     if not isfinite(wheel_armature) or wheel_armature < 0.0:
         raise ValueError("task.locomotion.wheel_armature must be finite and nonnegative")
@@ -623,7 +643,7 @@ def validate_settings(settings):
 
     _validate_terrain_settings(task, locomotion)
     if locomotion["enabled"]:
-        for name, limit in (("forward_command", MAX_FORWARD_SPEED), ("yaw_command", YAW_REFERENCE)):
+        for name, limit in (("forward_command", V02_WHEEL_LINEAR_SPEED_LIMIT), ("yaw_command", YAW_REFERENCE)):
             low, high = task[name]
             if not -limit <= low <= 0 <= high <= limit:
                 raise ValueError(f"{name} must include zero and fit ±{limit:g}")

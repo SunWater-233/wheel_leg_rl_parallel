@@ -97,4 +97,16 @@ def update_step_metrics_and_logs(env, extras, done, lin_vel, ang_vel):
             if transitioned.numel():
                 extras["log"]["Transition/peak_command_m_s"] = env.transition_peak_command[transitioned]
                 extras["log"]["Transition/fall_rate"] = extras["fallen"][transitioned].float()
+        stairs_task = getattr(env, "stairs_task", None)
+        if stairs_task is not None and stairs_task.active:
+            su_fin = finished[stairs_task.is_step_up(finished)]
+            if su_fin.numel():
+                climb_fin = su_fin[stairs_task.su_speed[su_fin] > 0.25]
+                if climb_fin.numel():
+                    extras["log"]["StepUp/climb_rate"] = stairs_task.su_cleared[climb_fin].float()
+                    extras["log"]["StepUp/ever_upper_rate"] = stairs_task.su_ever_upper[climb_fin].float()
+                    extras["log"]["StepUp/max_x_m"] = stairs_task.su_max_x[climb_fin]
+                    part_fin = climb_fin[stairs_task.su_partial_spawn[climb_fin]]
+                    if part_fin.numel():
+                        extras["log"]["StepUp/partial_climb_rate"] = stairs_task.su_cleared[part_fin].float()
     return pitch

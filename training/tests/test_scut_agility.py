@@ -1,3 +1,4 @@
+from math import exp
 import unittest
 from types import SimpleNamespace
 
@@ -6,7 +7,9 @@ import torch
 from configs.experiment import TRAINING_DIR, _merge_config, load_config, normalize_range_spec
 from robots.scut_rough_reward import BrakingPitchCost, ScutRoughReward
 from robots.special_mode_commands import SpecialModeUniformVelocityCommand
+from robots.v02.spec import HALF_TRACK, WHEEL_RADIUS, WHEEL_TARGET_LIMIT
 from robots.wheel_leg_locomotion import WheelLegLocomotionEnv
+from tasks.commands.planner import advance_commands
 from tests.config_cases import config_case
 
 
@@ -52,6 +55,35 @@ class ScutAgilityFeaturesTest(unittest.TestCase):
         self.assertEqual(merged, ((-2.5, -1.5), (1.0, 2.5)))
         with self.assertRaises(ValueError):
             normalize_range_spec([[-3.0, -1.0]], limit=2.5)
+
+    def test_speed_profile_uses_headroom_within_outer_wheel_limit(self):
+        task = load_config(TRAINING_DIR / "configs/normal_speed_terrain_20nm.toml")["task"]
+        self.assertEqual(task["forward_command"], [-2.7, 2.7])
+        with self.assertRaisesRegex(ValueError, "forward_command"):
+            _merge_config({"task": {"forward_command": [-3.0, 3.0], "locomotion": {"enabled": True}}})
+
+        env = SimpleNamespace(
+            goals=torch.tensor([[2.7, 0.0, 0.2], [2.7, 2.0, 0.2]]),
+            commands=torch.zeros((2, 3)),
+            command_lower=torch.tensor([-2.7, -10.0, 0.17]),
+            command_upper=torch.tensor([2.7, 10.0, 0.33]),
+            forward_speed_reference=2.7,
+            heading_hold_enabled=False,
+            recovery_fraction=0.0,
+            measured_heights=torch.full((2, 2), 0.2),
+            half_track=HALF_TRACK,
+            wheel_target_limit=WHEEL_TARGET_LIMIT,
+            wheel_radius=WHEEL_RADIUS,
+            height_step=0.02,
+            height_acceleration=0.0,
+            height_rate=torch.zeros(2),
+            control_dt=0.02,
+        )
+        velocities = torch.zeros((2, 3))
+        advance_commands(env, velocities, velocities, slew=False)
+        self.assertAlmostEqual(env.commands[0, 0].item(), 2.7, places=6)
+        outer_wheel = env.commands[1, 0].abs() + HALF_TRACK * env.commands[1, 1].abs()
+        self.assertAlmostEqual(outer_wheel.item(), WHEEL_TARGET_LIMIT * WHEEL_RADIUS, places=6)
 
     def test_special_mode_sampler_iteration_gating_and_readiness(self):
         torch.manual_seed(0)
@@ -208,6 +240,7 @@ class ScutAgilityFeaturesTest(unittest.TestCase):
         env.half_track = 0.21865
         env.wheel_radius = 0.06
         env.wheel_target_limit = 2.9224 / 0.06
+        env.forward_speed_reference = 2.5
         env.auto_commands = True
         env.direct_velocity_commands = True
         env.heading_hold_enabled = True
@@ -243,7 +276,7 @@ class ScutAgilityFeaturesTest(unittest.TestCase):
         self.assertAlmostEqual(env.commands[1, 1].item(), 0.0, places=5)
         self.assertAlmostEqual(env.heading_target[1].item(), 0.0, places=5)
 
-    def test_flat_only_height_gate_and_decoupled_spin_yaw_scale(self):
+    def test_surface_specific_tracking_and_decoupled_spin_yaw_scale(self):
         class DummyRobot:
             n_links = 3
 
@@ -312,6 +345,28 @@ class ScutAgilityFeaturesTest(unittest.TestCase):
         # Env 1: forward=2.0 (ungated on terrain!), yaw_error=2.0 with scale=0.50 -> 2.0 - 1.0 = +1.0
         # Env 2: forward=0.0 (gated on flat), yaw_error=4.0 with spin_scale=0.18 -> -(0.72)^2 = -0.5184
         torch.testing.assert_close(rew, torch.tensor([-1.0, 1.0, -0.5184]), atol=1e-4, rtol=1e-4)
+
+        env.commands[:, 0] = 2.5
+        env.commands[:, 1] = 0.0
+        lin_vel[:, 0] = 2.5
+        ang_vel.zero_()
+        contact[2, 2, 2] = 0.0
+        fallen = torch.zeros(3, dtype=torch.bool)
+        actions = torch.zeros((3, 6))
+        base = reward_fn(lin_vel, ang_vel, gravity, contact, fallen, actions)
+        tracking["flat_fast_vx_reward_weight"] = 6.0
+        tracking["flat_fast_pitch_weight"] = 0.18
+        refined = reward_fn(lin_vel, ang_vel, gravity, contact, fallen, actions)
+        torch.testing.assert_close(refined - base, torch.tensor([6.0, 0.0, 0.0]))
+
+        lin_vel[0, 0] = 2.3
+        ang_vel[0, 1] = 0.5
+        refined = reward_fn(lin_vel, ang_vel, gravity, contact, fallen, actions)
+        tracking["flat_fast_vx_reward_weight"] = 0.0
+        tracking["flat_fast_pitch_weight"] = 0.0
+        base = reward_fn(lin_vel, ang_vel, gravity, contact, fallen, actions)
+        expected_bonus = 6.0 * exp(-0.04 / 0.055) - 0.18 * 1.5
+        torch.testing.assert_close(refined - base, torch.tensor([expected_bonus, 0.0, 0.0]))
 
     def test_braking_pitch_cost_handles_instant_step_stop_with_physical_envelope(self):
         cfg = load_config()["task"]["scut_rough_reward"]["braking"]
